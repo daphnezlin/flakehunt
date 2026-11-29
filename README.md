@@ -111,6 +111,41 @@ for a third of the cost:
 | Test executions | 18,682 | 6,031 |
 | Wall time | 8m48s | 4m15s |
 
+### ipykernel
+
+[ipykernel](https://github.com/ipython/ipykernel), the kernel behind Jupyter, at a recent commit
+(setup in [`benchmarks/ipykernel`](benchmarks/ipykernel)). It isn't in IDoFT, so this was a search
+for new flaky tests, checked by hand. One suite run takes about 100s, so a flakehunt run takes
+about an hour.
+
+Three runs agreed on the main problem. `test_embed_kernel_func` failed in 52 to 60% of shuffled
+runs, and when it did, 15 to 18 other tests failed after it:
+
+- It needs a current asyncio event loop and doesn't create one, so on its own it always fails. It
+  only passes when an earlier test happened to leave a loop set. `test_start_app` has the same
+  problem. flakehunt labels these "fails on its own with any seed".
+- When it fails, it leaves the kernel's shell singleton behind, and every later test that creates
+  an in-process shell fails with `MultipleInstanceError`. flakehunt named it as the polluter for
+  each of those tests.
+- Fixing those showed a second polluter underneath: `test_install_kernelspec` leaves its own app
+  singleton behind, which breaks `test_embed_kernel_func`. flakehunt couldn't report that one,
+  since a test that fails on its own never gets a polluter search (see
+  [Limitations](#limitations)).
+
+The same cascade had already hit Debian's packagers in
+[ipython/ipykernel#1302](https://github.com/ipython/ipykernel/issues/1302). I sent a fix, tests
+only: [ipython/ipykernel#1608](https://github.com/ipython/ipykernel/pull/1608). Same commit, before
+and after:
+
+| | Before (3 runs) | After (1 run) |
+|---|---|---|
+| Tests flagged flaky | 30 to 31 | 3 |
+| `test_embed_kernel_func` failure rate | 52 to 60% | 0/60 |
+| Tests failing after it | 15 to 18 | 0 |
+| Wall time | 53m to 1h14m | 32m |
+
+The 3 left each failed once and aren't related to the fix.
+
 ## Usage
 
 Needs Go 1.24+ and Docker.
@@ -268,7 +303,10 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
 - The polluter search assumes one test is enough to break the victim. If it takes several together,
   it says so instead of guessing.
 - A test with two separate problems, like an order dependency and a timing race, is reported as
-  order-dependent, with the timing trend treated as chance.
+  order-dependent, with the timing trend treated as chance. flakehunt only records pass or fail, not
+  the error, so two different failures of the same test look like one.
+- A test that fails on its own with any seed is labelled as needing setup from an earlier test, but
+  there's no search for which test sets it up, or for something else that also breaks it.
 - Tests with no sign of a CPU or network effect after 2 focus batches stop being focused. That saves
   a lot on tests that are flaky for some other reason, but on unlucky data it occasionally gives up
   on a small real effect, which then gets reported as nondeterministic.
@@ -293,6 +331,21 @@ docker build -t flakehunt-webssh benchmarks/webssh
 ./flakehunt score --expected benchmarks/webssh/expected.json <run id>
 ```
 
+ipykernel (about an hour per run):
+
+```
+docker build -t flakehunt-ipykernel benchmarks/ipykernel
+./benchmarks/ipykernel/run.sh
+```
+
+To check a fix, build a fork's commit instead and run that image:
+
+```
+docker build --build-arg IPYKERNEL=https://github.com/<you>/ipykernel/archive/<commit>.tar.gz \
+  -t flakehunt-ipykernel-fixed benchmarks/ipykernel
+IMAGE=flakehunt-ipykernel-fixed ./benchmarks/ipykernel/run.sh
+```
+
 [`benchmarks/idoft_expected.py`](benchmarks/idoft_expected.py) makes an `expected.json` for any
 project from IDoFT's `py-data.csv`.
 
@@ -308,9 +361,13 @@ and every pull request. The unit tests don't need Docker, so they run on a plain
 ## Status
 
 Done: detection, cause analysis, hang detection, polluter search, network faults, adaptive
-sampling, markdown reports, scoring, CI, and a first real project (webssh) scored against IDoFT.
+sampling, markdown reports, scoring, CI, webssh scored against IDoFT, and new flaky tests found
+and fixed in ipykernel.
 
-Next: more real projects, including one with timing or network flakiness, and releases.
+Next: releases, and grouping failures by error message so a test with two problems shows as two.
 
-Upstream: [huashengdun/webssh#423](https://github.com/huashengdun/webssh/pull/423) fixes the
-order-dependent tests flakehunt found in webssh.
+Upstream:
+- [huashengdun/webssh#423](https://github.com/huashengdun/webssh/pull/423) fixes the
+  order-dependent tests flakehunt found in webssh.
+- [ipython/ipykernel#1608](https://github.com/ipython/ipykernel/pull/1608) fixes the event loop
+  dependency and singleton leaks flakehunt found in ipykernel.
