@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/daphnezlin/flakehunt/internal/analysis"
 	"github.com/daphnezlin/flakehunt/internal/runner"
@@ -58,6 +59,12 @@ const hintP = 0.5
 // show yet: in simulations, dropping tests straight away lost about a third of
 // the 19% vs 33% effects that a few more batches would have caught.
 const minFocusBatches = 2
+
+// harshShare is a cautious guess at the share of a test's trials that run at
+// its harshest condition: a third in detection (3 cpu levels), half in focus
+// batches. A smaller share makes a strong trend easier to show, so using the
+// smallest one keeps tests rather than dropping them too early.
+const harshShare = 1.0 / 3
 
 // Stats is what a run cost.
 type Stats struct {
@@ -294,7 +301,7 @@ func (c *Campaign) findPolluters(ctx context.Context) error {
 
 		fmt.Fprintf(c.cfg.Log, "  searching for what breaks %s\n", cause.Test)
 		var saveErr error
-		probeFn := func(nodeIDs []string) (bool, bool, error) {
+		probeFn := func(nodeIDs []string, seed int64) (bool, bool, error) {
 			if ctx.Err() != nil {
 				return false, false, ctx.Err()
 			}
@@ -318,7 +325,7 @@ func (c *Campaign) findPolluters(ctx context.Context) error {
 			return false, false, nil
 		}
 
-		result := analysis.FindPolluter(victim, before, known, probeFn)
+		result := analysis.FindPolluter(victim, before, known, seed, cause.BaseRate, probeFn)
 		if saveErr != nil {
 			return saveErr
 		}
@@ -346,8 +353,11 @@ func (c *Campaign) findPolluters(ctx context.Context) error {
 //
 // Tests that still show no hint of a cpu or network effect after
 // minFocusBatches are dropped, so a test that's flaky for some other reason
-// doesn't use up the whole budget. Dropping a test early can only make a false
-// "timing" or "network" less likely, so the alpha from Config.Alpha still holds.
+// doesn't use up the whole budget. So are tests that fail so rarely they
+// couldn't show a trend even if every failure from here on landed at the
+// harshest level (see couldShowTrend). Dropping a test early can only make a
+// false "timing" or "network" less likely, so the alpha from Config.Alpha
+// still holds.
 //
 // Order-dependent and random-data tests never get here: replays and the
 // polluter search already explain them, and running them without the rest of
@@ -355,10 +365,9 @@ func (c *Campaign) findPolluters(ctx context.Context) error {
 func (c *Campaign) focus(ctx context.Context) error {
 	cpus := cpuExtremes(c.cfg.CPULevels)
 	for batch := 1; batch <= c.cfg.FocusLooks; batch++ {
-		groups, dropped := c.focusTargets()
-		for _, name := range dropped {
-			fmt.Fprintf(c.cfg.Log, "  stopped focusing on %s: no sign of a cpu or network effect after %d batches\n",
-				name, c.focused[name])
+		groups, dropped := c.focusTargets(batch)
+		for _, d := range dropped {
+			fmt.Fprintf(c.cfg.Log, "  stopped focusing on %s: %s after %d batches\n", d.name, d.why, c.focused[d.name])
 		}
 		if len(groups) == 0 || ctx.Err() != nil {
 			return nil
@@ -400,6 +409,9 @@ func (c *Campaign) focus(ctx context.Context) error {
 	return nil
 }
 
+// focusDrop is a test dropped from focus, and why.
+type focusDrop struct{ name, why string }
+
 // focusGroup is a set of tests that share focus trials.
 type focusGroup struct {
 	names, nodeIDs []string
@@ -414,8 +426,8 @@ type focusGroup struct {
 // Tests with a hint of a network effect go in one group, with trials at no
 // latency and the highest latency. The rest go in another with no latency at
 // all, so their trials skip toxiproxy (one less container each) and all go to
-// the cpu comparison. dropped is the tests dropped at this check.
-func (c *Campaign) focusTargets() (groups []focusGroup, dropped []string) {
+// the cpu comparison. dropped is the tests dropped at this check, before batch.
+func (c *Campaign) focusTargets(batch int) (groups []focusGroup, dropped []focusDrop) {
 	net := focusGroup{latencies: latencyExtremes(c.cfg.LatencyLevels)}
 	still := focusGroup{latencies: []int{0}}
 	if len(c.cfg.LatencyLevels) == 0 {
@@ -436,9 +448,20 @@ func (c *Campaign) focusTargets() (groups []focusGroup, dropped []string) {
 		}
 		cpuHint := cause.CPUTested && cause.CPUp < hintP
 		netHint := cause.NetTested && cause.NetP < hintP
-		if !cpuHint && !netHint && c.focused[cause.Test] >= minFocusBatches {
+		why := ""
+		if c.focused[cause.Test] >= minFocusBatches {
+			s := c.res.Agg.Tests[cause.Test]
+			remaining := (c.cfg.FocusLooks - batch + 1) * c.cfg.FocusBatch
+			switch {
+			case !cpuHint && !netHint:
+				why = "no sign of a cpu or network effect"
+			case !couldShowTrend(s.Failures, s.Runs, remaining, c.res.Alpha):
+				why = "fails too rarely to ever show a cpu or network effect"
+			}
+		}
+		if why != "" {
 			c.dropped[cause.Test] = true
-			dropped = append(dropped, cause.Test)
+			dropped = append(dropped, focusDrop{cause.Test, why})
 			continue
 		}
 		g := &still
@@ -505,4 +528,20 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// couldShowTrend says if a test could still end up with a significant trend
+// by the end of the focus budget. The strongest trend k failures can show is
+// all of them at the harshest level, which a permutation test scores about
+// harshShare^k. k is the failures so far plus how many more the test would
+// likely have in the remaining trials at its rate so far. A test that failed
+// once in 170 trials, with 250 to go, expects about 2.5 failures in total, and
+// even all at the harshest level that's (1/3)^2.5 = 0.06, so it can't get
+// under the final alpha of 0.04 and isn't worth the trials.
+func couldShowTrend(failures, runs, remaining int, alpha float64) bool {
+	if runs == 0 {
+		return true
+	}
+	k := float64(failures) + float64(remaining)*float64(failures)/float64(runs)
+	return math.Pow(harshShare, k) < alpha
 }

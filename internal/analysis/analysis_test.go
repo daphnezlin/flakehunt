@@ -113,6 +113,11 @@ func TestClassifySeed(t *testing.T) {
 	if got, _ := classify(alone); got != "random data" {
 		t.Errorf("fails alone: got %q", got)
 	}
+	anySeed := seed
+	anySeed.Polluter = &PolluterResult{FailsAlone: true, AnySeed: true}
+	if got, detail := classify(anySeed); got != "order-dependent" || !strings.Contains(detail, "set something up") {
+		t.Errorf("fails alone with any seed: got %q %q", got, detail)
+	}
 	order := seed
 	order.Polluter = &PolluterResult{Polluter: "tests.m::test_create"}
 	if got, detail := classify(order); got != "order-dependent" || !strings.Contains(detail, "test_create") {

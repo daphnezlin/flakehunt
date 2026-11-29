@@ -163,6 +163,10 @@ func TestPolluterStorage(t *testing.T) {
 	store.SaveTrial(runID, runner.TrialResult{Trial: runner.Trial{ID: 2, ReplayFor: []string{"v"}, Probe: "polluter"}, Tests: []runner.TestOutcome{{Name: "v"}}})
 
 	want := analysis.PolluterResult{Polluter: "p", PolluterNode: "t.py::p", VictimNode: "t.py::v", Probes: 4, Unreproduced: true}
+	brittle := analysis.PolluterResult{FailsAlone: true, AnySeed: true, VictimNode: "t.py::b", Probes: 3}
+	if err := store.SavePolluter(runID, "b", brittle); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.SavePolluter(runID, "v", want); err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +176,9 @@ func TestPolluterStorage(t *testing.T) {
 	}
 	if got["v"] != want {
 		t.Errorf("got %+v, want %+v", got["v"], want)
+	}
+	if got["b"] != brittle {
+		t.Errorf("got %+v, want %+v", got["b"], brittle)
 	}
 	replays, _ := store.LoadReplays(runID)
 	if c := replays["v"]; c == nil || c.Runs != 1 {

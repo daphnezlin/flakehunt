@@ -170,14 +170,17 @@ latency in front of it:
    - its failing seed is rerun with no limits. Failing every time means the seed alone causes it,
      but only if that streak is unlikely given how often the test fails anyway. If it isn't yet,
      the seed gets more reruns. Tests that first failed in the same trial share these reruns
-   - for those, it's run alone. Failing alone means random data. Passing alone means another test
+   - for those, it's run alone. Failing alone with its own seed but passing with another means
+     random data. Failing alone with any seed means it only passes when an earlier test sets
+     something up for it, so it's still order-dependent. Passing alone means another test
      breaks it. Polluters already found for other tests are tried first, then a binary search over
      the tests that ran before it finds which one. If rerunning the exact failing order passes, the
      seed wasn't the cause after all
 4. **Focus.** Flaky tests whose cause is still unclear get extra trials running only those tests,
    in batches, at the mildest and harshest CPU limit. Latency is only varied for tests with some
    sign of a network effect. Each batch is followed by another check. Tests drop out as soon as
-   their cause is clear, or after 2 batches with no sign of a CPU or network effect at all.
+   their cause is clear, or after 2 batches if they show no sign of a CPU or network effect, or
+   fail too rarely to ever show one in the batches left.
 5. **Store.** Every trial is saved to SQLite, so any run can be re-reported or scored later.
 
 ## Layout
@@ -238,6 +241,16 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
   135 times and found the same polluter 27 times. Replays now go per failing seed instead of per
   test, and the polluter search tries polluters it already found before doing a binary search.
   That cut the run's test executions by 68% with the same results.
+- **Failing alone isn't always random data.** On ipykernel, `test_embed_kernel_func` failed on its
+  own with its seed, so flakehunt called it random data. It actually fails on its own with any
+  seed: it needs an asyncio event loop that some earlier test happens to create. Now a test that
+  fails alone is also run alone with other seeds, as many as it takes to be convincing at its
+  failure rate (the same rule as replays), and only counts as random data if one of them passes.
+- **Don't focus on tests that can't show a trend.** The strongest trend a test with k failures can
+  show is all of them at the harshest CPU limit, which the permutation test scores at about
+  (1/3)^k. On ipykernel, 5 tests that failed once in 60 runs used 8 of the 10 focus batches
+  without failing again. A test is now dropped after 2 batches if the failures it would likely
+  have by the end of the budget couldn't get under the final alpha even in that best case.
 - **Honest "stable".** Passing every one of n runs only rules out failure rates above roughly 3/n,
   so every report says what rate the run could have caught.
 - **Toxiproxy per trial, only when needed.** A shared proxy would let one trial's latency affect

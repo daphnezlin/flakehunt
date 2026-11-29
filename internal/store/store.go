@@ -98,6 +98,10 @@ var migrations = []string{
 	INSERT INTO replay_targets (run_id, trial_id, test)
 		SELECT run_id, trial_id, replay_for FROM trials WHERE replay_for != '';
 	`,
+	// 9: whether a test that fails alone also fails alone with other seeds
+	`
+	ALTER TABLE polluters ADD COLUMN any_seed INTEGER NOT NULL DEFAULT 0;
+	`,
 }
 
 type Store struct {
@@ -429,14 +433,14 @@ func (s *Store) LoadReplays(runID int64) (map[string]*analysis.Count, error) {
 
 func (s *Store) SavePolluter(runID int64, test string, p analysis.PolluterResult) error {
 	_, err := s.db.Exec(`INSERT INTO polluters
-		(run_id, test, victim_node, fails_alone, polluter, polluter_node, note, probes, unreproduced)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		runID, test, p.VictimNode, p.FailsAlone, p.Polluter, p.PolluterNode, p.Note, p.Probes, p.Unreproduced)
+		(run_id, test, victim_node, fails_alone, polluter, polluter_node, note, probes, unreproduced, any_seed)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		runID, test, p.VictimNode, p.FailsAlone, p.Polluter, p.PolluterNode, p.Note, p.Probes, p.Unreproduced, p.AnySeed)
 	return err
 }
 
 func (s *Store) LoadPolluters(runID int64) (map[string]analysis.PolluterResult, error) {
-	rows, err := s.db.Query(`SELECT test, victim_node, fails_alone, polluter, polluter_node, note, probes, unreproduced
+	rows, err := s.db.Query(`SELECT test, victim_node, fails_alone, polluter, polluter_node, note, probes, unreproduced, any_seed
 		FROM polluters WHERE run_id = ?`, runID)
 	if err != nil {
 		return nil, err
@@ -447,7 +451,7 @@ func (s *Store) LoadPolluters(runID int64) (map[string]analysis.PolluterResult, 
 	for rows.Next() {
 		var test string
 		var p analysis.PolluterResult
-		if err := rows.Scan(&test, &p.VictimNode, &p.FailsAlone, &p.Polluter, &p.PolluterNode, &p.Note, &p.Probes, &p.Unreproduced); err != nil {
+		if err := rows.Scan(&test, &p.VictimNode, &p.FailsAlone, &p.Polluter, &p.PolluterNode, &p.Note, &p.Probes, &p.Unreproduced, &p.AnySeed); err != nil {
 			return nil, err
 		}
 		out[test] = p
