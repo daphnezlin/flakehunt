@@ -268,6 +268,8 @@ func hangTrigger(p *PolluterResult) string {
 	switch {
 	case p == nil:
 		return " (its failing seed also failed every replay)"
+	case p.FailsAlone && p.AnySeed:
+		return " (it fails on its own whatever the seed, so it depends on an earlier test setting something up)"
 	case p.FailsAlone:
 		return " (its failing seed makes it fail even when run on its own)"
 	case p.Polluter != "":
@@ -278,8 +280,14 @@ func hangTrigger(p *PolluterResult) string {
 }
 
 // classifySeed splits seed-dependent tests into random data vs order.
+//
+// A test that fails on its own whatever the seed is still order-dependent,
+// just the other way round: it only passes when an earlier test happens to
+// set something up for it (a "brittle" test). In IDoFT that's OD-Brit.
 func classifySeed(p PolluterResult) (label, detail string) {
 	switch {
+	case p.FailsAlone && p.AnySeed:
+		return "order-dependent", "fails on its own with any seed, so it only passes when an earlier test has set something up for it"
 	case p.FailsAlone:
 		return "random data", "fails even when run on its own with this seed, so it's the random values the seed produces, not other tests"
 	case p.Polluter != "":

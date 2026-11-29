@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/rand"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,8 @@ type fakeSuite struct {
 	hot       bool    // add a test that fails 90% of the time for no particular reason
 	noisy     bool    // add a test that fails 30% of the time for no particular reason
 	order2    bool    // add a second test that polluter breaks, right after order
+	rare      bool    // add a test that fails once, in one full-suite trial at half a cpu
+	rareDone  bool
 
 	mu             sync.Mutex
 	focused        [][]string // Tests of every focus trial
@@ -38,7 +41,7 @@ type fakeSuite struct {
 var nodes = map[string]string{
 	"t.py::polluter": "m::polluter", "t.py::order": "m::order", "t.py::race": "m::race",
 	"t.py::api": "m::api", "t.py::ok": "m::ok", "t.py::hot": "m::hot",
-	"t.py::noisy": "m::noisy", "t.py::order2": "m::order2",
+	"t.py::noisy": "m::noisy", "t.py::order2": "m::order2", "t.py::rare": "m::rare",
 }
 
 func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult {
@@ -61,6 +64,9 @@ func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult 
 		}
 		if f.noisy {
 			order = append(order, "t.py::noisy")
+		}
+		if f.rare {
+			order = append(order, "t.py::rare")
 		}
 	}
 	if t.Probe == "" && len(t.ReplayFor) > 0 {
@@ -99,6 +105,12 @@ func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult 
 			failed = rand.New(rand.NewSource(int64(t.ID)*131+3)).Float64() < 0.3
 		case "t.py::api":
 			failed = t.LatencyMS == 150 && rng.Float64() < 0.9
+		case "t.py::rare":
+			f.mu.Lock()
+			if t.Probe == "" && len(t.ReplayFor) == 0 && t.CPUs == 0.5 && !f.rareDone {
+				failed, f.rareDone = true, true
+			}
+			f.mu.Unlock()
 		}
 		out = append(out, runner.TestOutcome{Name: nodes[id], NodeID: id, Failed: failed})
 	}
@@ -223,6 +235,51 @@ func TestCampaignSharesWorkBetweenVictims(t *testing.T) {
 	for _, name := range []string{"m::order", "m::order2"} {
 		if saved[name] == nil || saved[name].Runs != cfg.Replays {
 			t.Errorf("saved replays for %s: %+v", name, saved[name])
+		}
+	}
+}
+
+func TestCampaignDropsTestsThatFailTooRarely(t *testing.T) {
+	// rare fails once at half a cpu, which is a hint of a cpu effect, so the
+	// no-hint rule keeps it. But with one failure in over 100 trials it can't
+	// reach significance in the batches left, so it should go after the
+	// minimum 2 batches instead of using all 3
+	suite := &fakeSuite{raceRate: map[float64]float64{0: 0.05, 1: 0.1, 0.5: 0.9}, rare: true}
+	cfg := baseConfig()
+	var log strings.Builder
+	cfg.Log = &log
+	db, runID := newRun(t, cfg)
+	if _, err := New(cfg, db, runID, suite).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	batches := 0
+	for _, tests := range suite.focused {
+		if contains(tests, "t.py::rare") {
+			batches++
+		}
+	}
+	if batches != minFocusBatches*cfg.FocusBatch {
+		t.Errorf("rare was in %d focus trials, want %d (%d batches)", batches, minFocusBatches*cfg.FocusBatch, minFocusBatches)
+	}
+	if !strings.Contains(log.String(), "fails too rarely") {
+		t.Errorf("log doesn't say why rare was dropped:\n%s", log.String())
+	}
+}
+
+func TestCouldShowTrend(t *testing.T) {
+	for _, c := range []struct {
+		failures, runs, remaining int
+		want                      bool
+	}{
+		{0, 0, 100, true},    // nothing known yet
+		{1, 60, 360, true},   // right after detection: could still get ~7
+		{1, 132, 288, true},  // ~3.2 expected, (1/3)^3.2 = 0.03
+		{1, 168, 252, false}, // ~2.5 expected, (1/3)^2.5 = 0.06
+		{8, 60, 0, true},     // plenty already
+	} {
+		if got := couldShowTrend(c.failures, c.runs, c.remaining, 0.04); got != c.want {
+			t.Errorf("couldShowTrend(%d, %d, %d) = %v, want %v", c.failures, c.runs, c.remaining, got, c.want)
 		}
 	}
 }
