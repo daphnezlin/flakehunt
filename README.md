@@ -184,7 +184,7 @@ Useful `run` flags:
 | `--latency-levels` | `0,50,150` | network latency in ms (needs a service) |
 | `--focus-batch` | 36 | trials per focus batch, 0 turns focusing off |
 | `--focus-batches` | 10 | most focus batches before giving up on a test |
-| `--replays` | 5 | reruns of each flaky test's failing seed, up to 3 rounds for tests that fail often anyway |
+| `--replays` | 5 | most reruns of each failing seed per round. Seeds whose tests rarely fail need fewer, and tests that fail often anyway get up to 3 rounds |
 | `--test-timeout` | 1m | per-test timeout, a test that hits it counts as a hang |
 | `--workers` | half your cores | trials at once |
 
@@ -223,7 +223,8 @@ latency in front of it:
      their seed seems to explain them too
    - its failing seed is rerun with no limits. Failing every time means the seed alone causes it,
      but only if that streak is unlikely given how often the test fails anyway. If it isn't yet,
-     the seed gets more reruns. Tests that first failed in the same trial share these reruns
+     the seed gets more reruns. Tests that first failed in the same trial share these reruns, and
+     each rerun stops one test after the last test it checks
    - for those, it's run alone. Failing alone with its own seed but passing with another means
      random data. Failing alone with any seed means it only passes when an earlier test sets
      something up for it, so it's still order-dependent. Passing alone means another test
@@ -295,6 +296,15 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
   135 times and found the same polluter 27 times. Replays now go per failing seed instead of per
   test, and the polluter search tries polluters it already found before doing a binary search.
   That cut the run's test executions by 68% with the same results.
+- **Replays only as many and as long as they need to be.** On ipykernel, replays were the slowest
+  stage (34 of 72 minutes): each one reran the whole suite, and every failing seed got 5. Now a
+  seed gets just enough that a test it doesn't cause would pass at least one 99.9% of the time:
+  3 for a test that fails 5% of the time anyway, still 5 for one that fails 25% or more. And each
+  replay stops one test after the last test it checks, since later tests can't affect it. The
+  one right after is kept because pytest decides which fixtures to tear down based on the next
+  test. The rest are deselected instead of left off the command line, so pytest still imports
+  every test file and pytest-randomly shuffles them into the same order (checked on pytest 7
+  and 8).
 - **Failing alone isn't always random data.** On ipykernel, `test_embed_kernel_func` failed on its
   own with its seed, so flakehunt called it random data. It actually fails on its own with any
   seed: it needs an asyncio event loop that some earlier test happens to create. Now a test that

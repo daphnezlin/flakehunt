@@ -15,6 +15,10 @@ type Trial struct {
 	ReplayFor []string
 	Probe     string   // "polluter" for polluter search runs
 	Tests     []string // node ids to run in this order, empty = whole suite
+
+	// node ids to skip. They're still collected, so test files get imported
+	// exactly like in a whole-suite run, and the rest keep the same order
+	Deselect []string
 }
 
 type TrialResult struct {
