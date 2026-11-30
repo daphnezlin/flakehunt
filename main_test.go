@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/daphnezlin/flakehunt/internal/campaign"
+)
 
 func TestDetectTrials(t *testing.T) {
 	cases := []struct {
@@ -40,5 +45,17 @@ func TestServiceLatencies(t *testing.T) {
 	}
 	if got, err := serviceLatencies([]int{0}, true, false); err != nil || got != nil {
 		t.Errorf("asked for 0 with no service: got %v, %v", got, err)
+	}
+}
+
+func TestStageTimes(t *testing.T) {
+	st := campaign.Stats{
+		Detect: 60, Replay: 5, Focus: 36,
+		DetectTime: 30 * time.Minute, ReplayTime: 2*time.Minute + 400*time.Millisecond, FocusTime: 8 * time.Minute,
+		ProbeTime: time.Millisecond, // ran no probes, so it shouldn't show
+	}
+	want := "detect 30m0s (75%), replays 2m0s (5%), focus 8m0s (20%)"
+	if got := stageTimes(st); got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
