@@ -146,12 +146,24 @@ and after:
 
 The 3 left each failed once and aren't related to the fix.
 
-## Usage
+## Install
 
-Needs Go 1.24+ and Docker.
+Download the archive for your OS from [Releases](https://github.com/daphnezlin/flakehunt/releases),
+unzip it, and run `./flakehunt`. Builds are there for macOS, Linux and Windows on amd64 and arm64.
+The macOS builds aren't signed, so macOS blocks them the first time. Clear that with
+`xattr -d com.apple.quarantine flakehunt`.
+
+Or build it yourself with Go 1.26+:
 
 ```
 go build -o flakehunt .
+```
+
+Either way it needs Docker running.
+
+## Usage
+
+```
 ./flakehunt run --image <image with your project and its tests>
 ```
 
@@ -358,13 +370,18 @@ go test -race ./...
 CI runs gofmt, `go vet`, the tests with the race detector, and a build on every push to main
 and every pull request. The unit tests don't need Docker, so they run on a plain Linux runner.
 
+Pushing a version tag (like `v0.1.0`) runs the tests again and then
+[GoReleaser](https://goreleaser.com), which cross-compiles flakehunt for each OS and publishes the
+archives, checksums and a changelog as a GitHub release. The SQLite driver is pure Go, so none of
+the builds need a C compiler.
+
 ## Status
 
 Done: detection, cause analysis, hang detection, polluter search, network faults, adaptive
-sampling, markdown reports, scoring, CI, webssh scored against IDoFT, and new flaky tests found
-and fixed in ipykernel.
+sampling, markdown reports, scoring, CI, releases, webssh scored against IDoFT, and new flaky
+tests found and fixed in ipykernel.
 
-Next: releases, and grouping failures by error message so a test with two problems shows as two.
+Next: grouping failures by error message so a test with two problems shows as two.
 
 Upstream:
 - [huashengdun/webssh#423](https://github.com/huashengdun/webssh/pull/423) fixes the

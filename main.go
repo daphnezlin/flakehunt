@@ -22,10 +22,14 @@ import (
 
 var dbPath string
 
+// version is set at build time by GoReleaser (-X main.version=...).
+var version = "dev"
+
 func main() {
 	root := &cobra.Command{
-		Use:   "flakehunt",
-		Short: "Find flaky tests by running a suite many times under controlled conditions",
+		Use:     "flakehunt",
+		Short:   "Find flaky tests by running a suite many times under controlled conditions",
+		Version: version,
 	}
 	root.PersistentFlags().StringVar(&dbPath, "db", "flakehunt.db", "SQLite file where runs are saved")
 	root.AddCommand(runCmd(), runsCmd(), reportCmd(), scoreCmd())
