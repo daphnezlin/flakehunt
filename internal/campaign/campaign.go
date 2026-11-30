@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"time"
 
 	"github.com/daphnezlin/flakehunt/internal/analysis"
 	"github.com/daphnezlin/flakehunt/internal/runner"
@@ -71,6 +72,11 @@ type Stats struct {
 	Detect, Replay, Probe, Focus int // trials per stage
 	FocusBatches                 int // focus batches actually run
 	TestExecutions               int // tests run across every trial, the real cost on a big suite
+
+	// wall time per stage, to see where speeding things up would pay off.
+	// Detection is one big batch of independent trials, while the polluter
+	// search runs one probe at a time, so extra workers only help some stages
+	DetectTime, ReplayTime, ProbeTime, FocusTime time.Duration
 }
 
 func (s Stats) Trials() int { return s.Detect + s.Replay + s.Probe + s.Focus }
@@ -103,6 +109,7 @@ type Campaign struct {
 	rn     runner.Runner
 	lastID int // highest trial id used so far
 	res    Result
+	now    func() time.Time // a fake clock in tests
 
 	focused map[string]int  // focus batches each test has been in
 	dropped map[string]bool // tests no longer focused for showing no effect
@@ -112,7 +119,7 @@ func New(cfg Config, db *store.Store, runID int64, rn runner.Runner) *Campaign {
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
 	}
-	return &Campaign{cfg: cfg, db: db, runID: runID, rn: rn,
+	return &Campaign{cfg: cfg, db: db, runID: runID, rn: rn, now: time.Now,
 		focused: map[string]int{}, dropped: map[string]bool{}}
 }
 
@@ -128,25 +135,38 @@ func (c *Campaign) Run(ctx context.Context) (Result, error) {
 
 	trials := runner.MakeTrials(c.cfg.DetectTrials, c.cfg.CPULevels, c.cfg.LatencyLevels, c.cfg.BaseSeed)
 	c.lastID = len(trials)
-	if err := c.runBatch(ctx, trials, detect, "trials"); err != nil {
+	st := &c.res.Stats
+	start := c.now()
+	err := c.runBatch(ctx, trials, detect, "trials")
+	st.DetectTime = c.now().Sub(start)
+	if err != nil {
 		return c.res, err
 	}
 
-	steps := []func(context.Context) error{}
+	type step struct {
+		run  func(context.Context) error
+		took *time.Duration
+	}
+	var steps []step
 	if c.cfg.Replays > 0 {
-		steps = append(steps, c.replay)
+		steps = append(steps, step{c.replay, &st.ReplayTime})
 	}
 	if c.cfg.FindPolluters {
-		steps = append(steps, c.findPolluters)
+		steps = append(steps, step{c.findPolluters, &st.ProbeTime})
 	}
 	if c.cfg.focusOn() {
-		steps = append(steps, c.focus)
+		steps = append(steps, step{c.focus, &st.FocusTime})
 	}
-	for _, step := range steps {
+	for _, s := range steps {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := step(ctx); err != nil {
+		start := c.now()
+		err := s.run(ctx)
+		// saved before checking err so an interrupted run still shows where
+		// its time went
+		*s.took = c.now().Sub(start)
+		if err != nil {
 			return c.res, err
 		}
 	}

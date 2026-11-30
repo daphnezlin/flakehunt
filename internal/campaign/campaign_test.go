@@ -267,6 +267,61 @@ func TestCampaignDropsTestsThatFailTooRarely(t *testing.T) {
 	}
 }
 
+// tickingSuite moves a fake clock forward a second for every trial it runs,
+// so a stage's time should be exactly its trial count in seconds, however the
+// workers interleave.
+type tickingSuite struct {
+	runner.Runner
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (s *tickingSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult {
+	s.mu.Lock()
+	s.now = s.now.Add(time.Second)
+	s.mu.Unlock()
+	return s.Runner.Run(ctx, t)
+}
+
+func (s *tickingSuite) clock() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.now
+}
+
+func TestCampaignTimesEachStage(t *testing.T) {
+	// weak cpu effect plus a polluter, so every stage runs
+	suite := &tickingSuite{Runner: &fakeSuite{raceRate: map[float64]float64{0: 0.15, 1: 0.2, 0.5: 0.45}}}
+	cfg := baseConfig()
+	db, runID := newRun(t, cfg)
+	c := New(cfg, db, runID, suite)
+	c.now = suite.clock
+	res, err := c.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st := res.Stats
+	stages := []struct {
+		name   string
+		trials int
+		took   time.Duration
+	}{
+		{"detect", st.Detect, st.DetectTime},
+		{"replay", st.Replay, st.ReplayTime},
+		{"polluter search", st.Probe, st.ProbeTime},
+		{"focus", st.Focus, st.FocusTime},
+	}
+	for _, s := range stages {
+		if s.trials == 0 {
+			t.Errorf("%s ran no trials, the test needs every stage", s.name)
+		}
+		if want := time.Duration(s.trials) * time.Second; s.took != want {
+			t.Errorf("%s: took %s, want %s for %d trials", s.name, s.took, want, s.trials)
+		}
+	}
+}
+
 func TestCouldShowTrend(t *testing.T) {
 	for _, c := range []struct {
 		failures, runs, remaining int

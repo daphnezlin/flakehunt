@@ -121,8 +121,9 @@ func runCmd() *cobra.Command {
 				return err
 			}
 			st := res.Stats
-			fmt.Fprintf(os.Stderr, "  finished in %s: %d trials (%d full suite, %d replays, %d polluter probes, %d focused), %d test executions\n\n",
+			fmt.Fprintf(os.Stderr, "  finished in %s: %d trials (%d full suite, %d replays, %d polluter probes, %d focused), %d test executions\n",
 				time.Since(start).Round(time.Second), st.Trials(), st.Detect, st.Replay, st.Probe, st.Focus, st.TestExecutions)
+			fmt.Fprintf(os.Stderr, "  time per stage: %s\n\n", stageTimes(st))
 
 			if ctx.Err() != nil {
 				fmt.Fprintf(os.Stderr, "interrupted, run #%d has partial results\n\n", runID)
@@ -401,6 +402,39 @@ func serviceLatencies(levels []int, set, hasService bool) ([]int, error) {
 		}
 	}
 	return nil, nil
+}
+
+// stageTimes is where a run's time went, e.g. "detect 20m3s (62%), replays
+// 4m1s (12%), ...". Stages that ran no trials are left out.
+func stageTimes(st campaign.Stats) string {
+	stages := []struct {
+		name   string
+		trials int
+		took   time.Duration
+	}{
+		{"detect", st.Detect, st.DetectTime},
+		{"replays", st.Replay, st.ReplayTime},
+		{"polluter search", st.Probe, st.ProbeTime},
+		{"focus", st.Focus, st.FocusTime},
+	}
+	var total time.Duration
+	for _, s := range stages {
+		if s.trials > 0 {
+			total += s.took
+		}
+	}
+	var parts []string
+	for _, s := range stages {
+		if s.trials == 0 {
+			continue
+		}
+		part := s.name + " " + s.took.Round(time.Second).String()
+		if total > 0 {
+			part += fmt.Sprintf(" (%.0f%%)", 100*s.took.Seconds()/total.Seconds())
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func detectTrials(runs int, runsSet bool, catchRate float64) (int, error) {

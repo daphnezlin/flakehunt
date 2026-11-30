@@ -188,6 +188,13 @@ Useful `run` flags:
 | `--test-timeout` | 1m | per-test timeout, a test that hits it counts as a hang |
 | `--workers` | half your cores | trials at once |
 
+At the end of a run it prints what the run cost: trials per stage, test executions, and how long
+each stage took with its share of the total, e.g.
+`time per stage: detect 30m0s (75%), replays 2m0s (5%), focus 8m0s (20%)`. That shows where
+speeding things up would pay off. Detection is one big batch of independent trials, so it gains
+the most from more workers or machines. The polluter search runs one probe at a time, so it
+gains nothing from them.
+
 If the tests talk to a service (an api, a database), flakehunt can add network
 latency in front of it:
 
