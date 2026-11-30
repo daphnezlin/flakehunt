@@ -26,6 +26,9 @@ func PytestArgs(t Trial, junitPath string, testTimeout time.Duration) []string {
 		args = append(args, "-o", "timeout="+strconv.FormatFloat(testTimeout.Seconds(), 'f', -1, 64),
 			"-o", "timeout_method=signal")
 	}
+	for _, id := range t.Deselect {
+		args = append(args, "--deselect="+id)
+	}
 	if len(t.Tests) > 0 {
 		// run exactly these tests in exactly this order. the seed still
 		// reseeds random per test, so random data matches the original run

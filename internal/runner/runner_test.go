@@ -167,6 +167,12 @@ func TestPytestArgs(t *testing.T) {
 	if picked[n-3] != "--randomly-dont-reorganize" || picked[n-2] != "a.py::x" || picked[n-1] != "a.py::y" {
 		t.Errorf("picked args: %v", picked)
 	}
+	// deselected tests are still collected, and the rest keep their shuffled
+	// order, so no dont-reorganize
+	cut := strings.Join(PytestArgs(Trial{Seed: 7, Deselect: []string{"a.py::x", "b.py::y[1]"}}, "/r/j.xml", 0), " ")
+	if !strings.Contains(cut, "--deselect=a.py::x --deselect=b.py::y[1]") || strings.Contains(cut, "dont-reorganize") {
+		t.Errorf("deselect args: %s", cut)
+	}
 }
 
 func TestPytestArgsTimeout(t *testing.T) {

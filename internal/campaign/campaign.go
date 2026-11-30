@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/daphnezlin/flakehunt/internal/analysis"
@@ -241,20 +242,32 @@ func countReplay(counts map[string]*analysis.Count, res runner.TrialResult) {
 // replayRounds is how many rounds of replays a test can get at most.
 const replayRounds = 3
 
+// replayLuck: a seed gets enough replays that a test it doesn't really cause
+// has under this chance of failing all of them anyway, up to Config.Replays.
+// The verdict only needs under 5% (analysis.SeedDetermined), but a streak that
+// lucky would get the test mislabelled, so the bar here is much stricter. A
+// test that fails 5% of the time anyway gets 3 replays, and one that fails 25%
+// or more still gets 5 like before.
+const replayLuck = 0.001
+
 // replay reruns each flaky test's first failing seed with no cpu limit or
 // latency. If it fails every time, the seed (test order or random data) may be
 // enough to cause it. If it sometimes passes, something else is involved.
 //
 // "Failed every replay" only means something if the test usually passes: one
 // that fails 90% of the time anyway fails 5 replays in a row 59% of the time.
-// So when every replay so far failed but that's not convincing yet given how
-// often the test fails, it gets another round, up to replayRounds. A test the
-// seed really breaks keeps failing and the evidence adds up quickly.
+// So a test that fails often gets more replays than one that rarely fails
+// (see replaysFor). When every replay so far failed but that's not convincing
+// yet, it gets another round, up to replayRounds. A test the seed really
+// breaks keeps failing and the evidence adds up quickly.
 //
 // Tests whose first failure was in the same trial share its seed, so one
 // replay of that seed checks all of them. On a real suite one bad test often
 // breaks a whole class at once, and replaying per test would rerun the same
 // seed once for every victim.
+//
+// Replays also stop shortly after the last test they're checking (see
+// replayCut), since the rest of the suite can't affect it.
 func (c *Campaign) replay(ctx context.Context) error {
 	var targets []string
 	for _, s := range c.res.Agg.Sorted() {
@@ -275,9 +288,13 @@ func (c *Campaign) replay(ctx context.Context) error {
 		}
 		var trials []runner.Trial
 		for _, seed := range seeds {
-			for i := 0; i < c.cfg.Replays; i++ {
+			names := bySeed[seed]
+			// every test in the group first failed in a trial with this seed,
+			// and the order only depends on the seed, so any of them will do
+			cut := replayCut(c.res.Agg.Tests[names[0]].FirstFailure, names)
+			for i := 0; i < c.replaysFor(names, round); i++ {
 				c.lastID++
-				trials = append(trials, runner.Trial{ID: c.lastID, Seed: seed, ReplayFor: bySeed[seed]})
+				trials = append(trials, runner.Trial{ID: c.lastID, Seed: seed, ReplayFor: names, Deselect: cut})
 			}
 		}
 		if round == 1 {
@@ -298,6 +315,74 @@ func (c *Campaign) replay(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// replaysFor is how many replays a seed shared by these tests gets this
+// round. The first round is enough that a test the seed doesn't cause would
+// pass at least one with probability 1 - replayLuck, for the test that fails
+// most often anyway, at most Config.Replays. Later rounds only happen when
+// that wasn't enough for the verdict, and get the full Config.Replays.
+func (c *Campaign) replaysFor(names []string, round int) int {
+	if round > 1 {
+		return c.cfg.Replays
+	}
+	n := 1
+	for _, name := range names {
+		rate := c.res.Agg.Tests[name].FullSuiteRate()
+		k := 1
+		for k < c.cfg.Replays && math.Pow(rate, float64(k)) >= replayLuck {
+			k++
+		}
+		n = max(n, k)
+	}
+	return min(n, c.cfg.Replays)
+}
+
+// replayCut is the tests a replay of this order can skip: everything after
+// the test that comes right after the last target. Tests that run after a
+// target can't affect it. The one right after the last target is kept
+// because which fixtures pytest tears down after a test depends on the next
+// test, so this way the last target's teardown is the same as in the original
+// run too.
+//
+// Skipped tests are deselected rather than left off the command line, so
+// pytest still collects (imports) every test file like in the original run,
+// and pytest-randomly shuffles the same tests into the same order. That's
+// checked on pytest 7 and 8.
+//
+// --deselect matches by prefix: deselecting t.py::test_one also drops
+// t.py::test_one_more. So a test isn't deselected if a test we keep starts
+// with its id. It just runs in its usual place after the cut, where it can't
+// affect anything. Returns nil (replay the whole suite) if any test has no
+// node id.
+func replayCut(order []runner.TestOutcome, targets []string) []string {
+	last := -1
+	for i, o := range order {
+		if o.NodeID == "" {
+			return nil
+		}
+		if contains(targets, o.Name) {
+			last = i
+		}
+	}
+	if last < 0 || last+2 >= len(order) {
+		return nil
+	}
+	keep := order[:last+2]
+	var cut []string
+	for _, o := range order[last+2:] {
+		clash := false
+		for _, k := range keep {
+			if strings.HasPrefix(k.NodeID, o.NodeID) {
+				clash = true
+				break
+			}
+		}
+		if !clash {
+			cut = append(cut, o.NodeID)
+		}
+	}
+	return cut
 }
 
 // findPolluters runs FindPolluter for every seed-dependent test. Probes run

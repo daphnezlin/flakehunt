@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/rand"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -30,12 +31,14 @@ type fakeSuite struct {
 	order2    bool    // add a second test that polluter breaks, right after order
 	rare      bool    // add a test that fails once, in one full-suite trial at half a cpu
 	rareDone  bool
+	salt      uint64 // makes each run of the same fake differ, for checks over many runs
 
 	mu             sync.Mutex
 	focused        [][]string // Tests of every focus trial
 	focusLatencies []int
 	focusCPUs      []float64
 	replays        [][]string // ReplayFor of every replay trial
+	replayRan      [][]string // the tests every replay trial actually ran
 }
 
 var nodes = map[string]string{
@@ -69,9 +72,19 @@ func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult 
 			order = append(order, "t.py::rare")
 		}
 	}
+	if len(t.Deselect) > 0 {
+		var kept []string
+		for _, id := range order {
+			if !contains(t.Deselect, id) {
+				kept = append(kept, id)
+			}
+		}
+		order = kept
+	}
 	if t.Probe == "" && len(t.ReplayFor) > 0 {
 		f.mu.Lock()
 		f.replays = append(f.replays, t.ReplayFor)
+		f.replayRan = append(f.replayRan, order)
 		f.mu.Unlock()
 	}
 	if t.Probe == "focus" {
@@ -82,7 +95,7 @@ func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult 
 		f.mu.Unlock()
 	}
 
-	rng := rand.New(rand.NewSource(int64(t.ID)*7919 + 1))
+	rng := f.rand(t.ID, 1)
 	polluted := false
 	var out []runner.TestOutcome
 	for _, id := range order {
@@ -100,9 +113,9 @@ func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult 
 			failed = rng.Float64() < rate
 		case "t.py::hot":
 			// its own rng so adding it doesn't change the other tests' results
-			failed = rand.New(rand.NewSource(int64(t.ID)*31+7)).Float64() < 0.9
+			failed = f.rand(t.ID, 2).Float64() < 0.9
 		case "t.py::noisy":
-			failed = rand.New(rand.NewSource(int64(t.ID)*131+3)).Float64() < 0.3
+			failed = f.rand(t.ID, 3).Float64() < 0.3
 		case "t.py::api":
 			failed = t.LatencyMS == 150 && rng.Float64() < 0.9
 		case "t.py::rare":
@@ -115,6 +128,19 @@ func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult 
 		out = append(out, runner.TestOutcome{Name: nodes[id], NodeID: id, Failed: failed})
 	}
 	return runner.TrialResult{Trial: t, Tests: out}
+}
+
+// rand is a random source for one trial, so results don't depend on which
+// worker finishes first. The id is scrambled first (splitmix64) because
+// math/rand's first values for nearby seeds are related: seeding with id*131+3
+// made a 30% test fail 3 trials in a row 18% of the time instead of 2.7%, so
+// back-to-back replays weren't independent like real reruns are.
+func (f *fakeSuite) rand(id int, stream uint64) *rand.Rand {
+	z := uint64(id)*0x9e3779b97f4a7c15 + stream + f.salt*0xd1b54a32d192ed03
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	z ^= z >> 31
+	return rand.New(rand.NewSource(int64(z >> 1)))
 }
 
 func newRun(t *testing.T, cfg Config) (*store.Store, int64) {
@@ -202,6 +228,8 @@ func TestCampaignSharesWorkBetweenVictims(t *testing.T) {
 	// which trial counts as a test's first failure depends on which worker
 	// finishes first, so other tests may or may not share the seed too. Only
 	// check the two victims
+	// they fail about half the time anyway, so they get the full 5
+	want := cfg.Replays
 	victimReplays := 0
 	for _, targets := range suite.replays {
 		if contains(targets, "m::order") != contains(targets, "m::order2") {
@@ -211,8 +239,8 @@ func TestCampaignSharesWorkBetweenVictims(t *testing.T) {
 			victimReplays++
 		}
 	}
-	if victimReplays != cfg.Replays {
-		t.Errorf("the two victims got %d replays, want %d shared", victimReplays, cfg.Replays)
+	if victimReplays != want {
+		t.Errorf("the two victims got %d replays, want %d shared", victimReplays, want)
 	}
 
 	got := labels(res)
@@ -233,7 +261,7 @@ func TestCampaignSharesWorkBetweenVictims(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"m::order", "m::order2"} {
-		if saved[name] == nil || saved[name].Runs != cfg.Replays {
+		if saved[name] == nil || saved[name].Runs != want {
 			t.Errorf("saved replays for %s: %+v", name, saved[name])
 		}
 	}
@@ -319,6 +347,120 @@ func TestCampaignTimesEachStage(t *testing.T) {
 		if want := time.Duration(s.trials) * time.Second; s.took != want {
 			t.Errorf("%s: took %s, want %s for %d trials", s.name, s.took, want, s.trials)
 		}
+	}
+}
+
+func TestCampaignReplaysStopAfterLastTarget(t *testing.T) {
+	// only the victims are flaky, and they run early, so every replay should
+	// skip the end of the suite. With race or api flaky too, a seed can be
+	// shared with one of them and need the whole suite, depending on which
+	// worker finishes first
+	suite := &fakeSuite{raceRate: map[float64]float64{0: 0, 1: 0, 0.5: 0}, order2: true}
+	cfg := baseConfig()
+	cfg.LatencyLevels = nil
+	db, runID := newRun(t, cfg)
+	res, err := New(cfg, db, runID, suite).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := labels(res)
+	for _, name := range []string{"m::order", "m::order2"} {
+		if got[name].Label != "order-dependent" || got[name].Polluter.Polluter != "m::polluter" {
+			t.Errorf("%s: %+v", name, got[name])
+		}
+	}
+
+	// replays stop one test after the last test they check
+	for i, ran := range suite.replayRan {
+		last := -1
+		for _, target := range suite.replays[i] {
+			pos := -1
+			for j, id := range ran {
+				if nodes[id] == target {
+					pos = j
+				}
+			}
+			if pos < 0 {
+				t.Fatalf("a replay for %s didn't run it: %v", target, ran)
+			}
+			last = max(last, pos)
+		}
+		if len(ran) > last+2 {
+			t.Errorf("replay for %v ran past the test after its last target: %v", suite.replays[i], ran)
+		}
+		if len(ran) == 6 { // the whole suite is 6 tests with order2
+			t.Errorf("replay for %v ran the whole suite", suite.replays[i])
+		}
+	}
+	if len(suite.replayRan) == 0 {
+		t.Error("no replays")
+	}
+}
+
+func TestReplaysFor(t *testing.T) {
+	// one full-suite trial per run, failing tests named by rate
+	rates := map[string]float64{"m::r02": 0.02, "m::r05": 0.05, "m::r10": 0.1, "m::r30": 0.3}
+	agg := analysis.NewAggregate()
+	for i := 0; i < 100; i++ {
+		var out []runner.TestOutcome
+		for name, rate := range rates {
+			out = append(out, runner.TestOutcome{Name: name, Failed: float64(i) < rate*100})
+		}
+		agg.Add(runner.TrialResult{Trial: runner.Trial{ID: i + 1}, Tests: out})
+	}
+	c := &Campaign{cfg: Config{Replays: 5}, res: Result{Agg: agg}}
+
+	cases := []struct {
+		names []string
+		round int
+		want  int
+	}{
+		{[]string{"m::r02"}, 1, 2}, // 0.02^2 = 0.0004
+		{[]string{"m::r05"}, 1, 3}, // 0.05^2 = 0.0025 isn't enough
+		{[]string{"m::r10"}, 1, 4}, // 0.1^3 = 0.001 isn't under it
+		{[]string{"m::r30"}, 1, 5}, // capped at Config.Replays
+		{[]string{"m::r02", "m::r10"}, 1, 4},
+		{[]string{"m::r30"}, 2, 5},
+	}
+	for _, tc := range cases {
+		if got := c.replaysFor(tc.names, tc.round); got != tc.want {
+			t.Errorf("%v round %d: got %d, want %d", tc.names, tc.round, got, tc.want)
+		}
+	}
+}
+
+func TestReplayCut(t *testing.T) {
+	order := func(ids ...string) []runner.TestOutcome {
+		var out []runner.TestOutcome
+		for _, id := range ids {
+			out = append(out, runner.TestOutcome{Name: "m::" + id, NodeID: "t.py::" + id})
+		}
+		return out
+	}
+	cases := []struct {
+		name    string
+		order   []runner.TestOutcome
+		targets []string
+		want    []string
+	}{
+		{"keeps the test after the last target", order("a", "v", "b", "c", "d"), []string{"m::v"},
+			[]string{"t.py::c", "t.py::d"}},
+		{"last of several targets", order("v1", "a", "v2", "b", "c"), []string{"m::v1", "m::v2"},
+			[]string{"t.py::c"}},
+		{"nothing worth cutting", order("a", "v", "b"), []string{"m::v"}, nil},
+		{"target not in the order", order("a", "b", "c"), []string{"m::v"}, nil},
+		// deselecting one would also drop the kept one_more
+		{"prefix clash", order("v", "one_more", "one", "d"), []string{"m::v"}, []string{"t.py::d"}},
+	}
+	for _, c := range cases {
+		if got := replayCut(c.order, c.targets); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	noID := order("v", "a", "b", "c")
+	noID[3].NodeID = ""
+	if got := replayCut(noID, []string{"m::v"}); got != nil {
+		t.Errorf("a test with no node id: got %v, want the whole suite", got)
 	}
 }
 
@@ -461,23 +603,36 @@ func TestFocusUsesTheMildestAndHarshestCPU(t *testing.T) {
 }
 
 func TestFocusDropsTestsWithNoEffect(t *testing.T) {
-	// race is clear after detection, noisy fails 30% no matter what
-	suite := &fakeSuite{raceRate: map[float64]float64{0: 0.05, 1: 0.05, 0.5: 0.9}, noisy: true}
-	cfg := baseConfig()
-	cfg.FocusLooks = 10
-	db, runID := newRun(t, cfg)
-	res, err := New(cfg, db, runID, suite).Run(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	// race is clear after detection, noisy fails 30% no matter what. A test
+	// with no effect still shows a "hint" (trend p < 0.5) about half the time
+	// at each check, so it can keep one to the end: over 100 runs noisy used
+	// the whole budget 34 times. Without the drop rule it would every time.
+	// One run would pass or fail on luck, so check several
+	const runs = 10
+	whole := 0
+	for seed := int64(1); seed <= runs; seed++ {
+		suite := &fakeSuite{raceRate: map[float64]float64{0: 0.05, 1: 0.05, 0.5: 0.9}, noisy: true, salt: uint64(seed)}
+		cfg := baseConfig()
+		cfg.FocusLooks = 10
+		cfg.BaseSeed = seed
+		db, runID := newRun(t, cfg)
+		res, err := New(cfg, db, runID, suite).Run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := labels(res)["m::noisy"].Label; got != "nondeterministic" {
+			t.Errorf("seed %d, noisy: %q", seed, got)
+		}
+		if res.Stats.FocusBatches < minFocusBatches {
+			t.Errorf("seed %d: dropped before getting %d batches: %d", seed, minFocusBatches, res.Stats.FocusBatches)
+		}
+		if res.Stats.FocusBatches >= cfg.FocusLooks {
+			whole++
+		}
 	}
-	if got := labels(res)["m::noisy"].Label; got != "nondeterministic" {
-		t.Errorf("noisy: %q", got)
-	}
-	if res.Stats.FocusBatches >= cfg.FocusLooks {
-		t.Errorf("a test with no cpu or network effect used the whole budget (%d batches)", res.Stats.FocusBatches)
-	}
-	if res.Stats.FocusBatches < minFocusBatches {
-		t.Errorf("dropped before getting %d batches: %d", minFocusBatches, res.Stats.FocusBatches)
+	// at a 34% rate, 8 or more of 10 happens under 0.5% of the time
+	if whole >= 8 {
+		t.Errorf("a test with no cpu or network effect used the whole budget in %d of %d runs", whole, runs)
 	}
 }
 
