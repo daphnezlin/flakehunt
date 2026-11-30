@@ -1,0 +1,30 @@
+# Builds flakehunt for Mac, Linux and Windows when a version tag is pushed.
+# The workflow that runs this is .github/workflows/release.yml.
+version: 2
+
+builds:
+  - env:
+      # modernc.org/sqlite is pure Go, so no C compiler is needed for any target
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge pull request"
