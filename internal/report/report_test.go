@@ -166,3 +166,32 @@ func TestEvidenceShowsSkips(t *testing.T) {
 		t.Errorf("no skips shouldn't add a line, got %q", ev)
 	}
 }
+
+func TestErrorsInReports(t *testing.T) {
+	errs := []analysis.ErrorGroup{
+		{Example: "pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-65 (trigger_stop)", Count: 3},
+		{Example: "AssertionError: assert `a` | b", Count: 1},
+	}
+	line := errorLine(errs)
+	if !strings.HasPrefix(line, "error: pytest.PytestUnhandledThreadExceptionWarning") ||
+		!strings.Contains(line, "(3 of 4 failures), plus 1 other error") {
+		t.Errorf("terminal: %s", line)
+	}
+	if errorLine(nil) != "" {
+		t.Error("no messages should print nothing")
+	}
+
+	var b strings.Builder
+	writeErrors(&b, errs)
+	md := b.String()
+	for _, want := range []string{"### Errors", "2 different ways", "| 3 | `pytest.Pytest", "| 1 | `AssertionError: assert 'a' \\| b` |"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing %q:\n%s", want, md)
+		}
+	}
+	b.Reset()
+	writeErrors(&b, errs[:1])
+	if strings.Contains(b.String(), "different ways") {
+		t.Error("one kind of error isn't several problems")
+	}
+}

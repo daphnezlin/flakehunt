@@ -222,6 +222,12 @@ latency in front of it:
      with Benjamini-Hochberg correction across every check
    - tests that hit `--test-timeout` in at least half their failures are labelled hangs, even if
      their seed seems to explain them too
+   - tests whose every failure was an exception in a background thread (pytest's
+     `PytestUnhandledThreadExceptionWarning`) are labelled thread exceptions, unless the seed
+     reproduces them
+   - every failure's error message is saved, and the report groups a test's failures by error.
+     Messages that only differ in numbers, like thread names, addresses or timeouts, count as the
+     same error
    - its failing seed is rerun with no limits. Failing every time means the seed alone causes it,
      but only if that streak is unlikely given how often the test fails anyway. If it isn't yet,
      the seed gets more reruns. Tests that first failed in the same trial share these reruns, and
@@ -313,6 +319,12 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
   seed: it needs an asyncio event loop that some earlier test happens to create. Now a test that
   fails alone is also run alone with other seeds, as many as it takes to be convincing at its
   failure rate (the same rule as replays), and only counts as random data if one of them passes.
+- **Thread exceptions get their own label.** In ipykernel, `test_embed_kernel_func` starts a
+  thread that stops the kernel a second later. When the test failed early, the thread outlived it
+  and raised during whatever test was running by then, and pytest blamed that test. So a different
+  test failed each time, the seed couldn't reproduce it, and flakehunt called them nondeterministic.
+  The error message says exactly what happened, so it's used as evidence the same way a timeout is
+  for hangs.
 - **Skips count as passes.** ipykernel's `test_pylab` skips itself when matplotlib isn't
   installed, but its fixture runs first. In runs where `test_embed_kernel_func` broke the
   in-process kernel, the fixture failed before the test got to its skip. flakehunt used to drop
@@ -341,8 +353,9 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
 - The polluter search assumes one test is enough to break the victim. If it takes several together,
   it says so instead of guessing.
 - A test with two separate problems, like an order dependency and a timing race, is reported as
-  order-dependent, with the timing trend treated as chance. flakehunt only records pass or fail, not
-  the error, so two different failures of the same test look like one.
+  order-dependent, with the timing trend treated as chance. The report lists its different errors,
+  so the second problem usually shows up there, but the cause is still one label.
+- Error messages are only saved from this version on, so older runs show no errors.
 - A test that fails on its own with any seed is labelled as needing setup from an earlier test, but
   there's no search for which test sets it up, or for something else that also breaks it.
 - Tests with no sign of a CPU or network effect after 2 focus batches stop being focused. That saves
@@ -404,10 +417,10 @@ the builds need a C compiler.
 ## Status
 
 Done: detection, cause analysis, hang detection, polluter search, network faults, adaptive
-sampling, markdown reports, scoring, CI, releases, webssh scored against IDoFT, and new flaky
-tests found and fixed in ipykernel.
+sampling, error messages, markdown reports, scoring, CI, releases, webssh scored against IDoFT,
+and new flaky tests found and fixed in ipykernel.
 
-Next: grouping failures by error message so a test with two problems shows as two.
+Next: running trials across machines on Kubernetes.
 
 Upstream:
 - [huashengdun/webssh#423](https://github.com/huashengdun/webssh/pull/423) fixes the

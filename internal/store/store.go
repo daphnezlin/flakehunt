@@ -107,6 +107,10 @@ var migrations = []string{
 	`
 	ALTER TABLE runs ADD COLUMN test_timeout REAL NOT NULL DEFAULT -1;
 	`,
+	// 11: what a failure's error was ('' for passes and older runs)
+	`
+	ALTER TABLE results ADD COLUMN message TEXT NOT NULL DEFAULT '';
+	`,
 }
 
 type Store struct {
@@ -272,22 +276,22 @@ func (s *Store) SaveTrial(runID int64, res runner.TrialResult) error {
 		}
 	}
 
-	stmt, err := tx.Prepare(`INSERT INTO results (run_id, trial_id, test, outcome) VALUES (?, ?, ?, ?)`)
+	stmt, err := tx.Prepare(`INSERT INTO results (run_id, trial_id, test, outcome, message) VALUES (?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, t := range res.Tests {
-		outcome := "pass"
+		outcome, msg := "pass", ""
 		switch {
 		case t.Skip:
 			outcome = "skip"
 		case t.Hung:
-			outcome = "timeout"
+			outcome, msg = "timeout", t.Message
 		case t.Failed:
-			outcome = "fail"
+			outcome, msg = "fail", t.Message
 		}
-		if _, err := stmt.Exec(runID, res.Trial.ID, t.Name, outcome); err != nil {
+		if _, err := stmt.Exec(runID, res.Trial.ID, t.Name, outcome, msg); err != nil {
 			return err
 		}
 	}
@@ -380,20 +384,20 @@ func (s *Store) LoadAggregate(runID int64) (*analysis.Aggregate, error) {
 		return nil, err
 	}
 
-	rows, err = s.db.Query(`SELECT trial_id, test, outcome FROM results WHERE run_id = ? ORDER BY rowid`, runID)
+	rows, err = s.db.Query(`SELECT trial_id, test, outcome, message FROM results WHERE run_id = ? ORDER BY rowid`, runID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int
-		var test, outcome string
-		if err := rows.Scan(&id, &test, &outcome); err != nil {
+		var test, outcome, msg string
+		if err := rows.Scan(&id, &test, &outcome, &msg); err != nil {
 			return nil, err
 		}
 		if tr := trials[id]; tr != nil { // nil for replay trials
 			tr.Tests = append(tr.Tests, runner.TestOutcome{Name: test, Failed: outcome == "fail" || outcome == "timeout",
-				Hung: outcome == "timeout", Skip: outcome == "skip"})
+				Hung: outcome == "timeout", Skip: outcome == "skip", Message: msg})
 		}
 	}
 	if err := rows.Err(); err != nil {

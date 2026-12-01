@@ -13,7 +13,13 @@ type TestOutcome struct {
 	Failed bool   // failure or error
 	Hung   bool   // failed because it hit the per-test timeout
 	Skip   bool
+	// what pytest said went wrong, e.g. "OSError: Couldn't find profile
+	// 'default'". First line only, "" if it didn't fail or the xml has none
+	Message string
 }
+
+// maxMessage keeps one huge assert diff from bloating the db
+const maxMessage = 300
 
 // junitProblem is a <failure> or <error> element. pytest-timeout's message
 // looks like "Failed: Timeout (>2.0s) from pytest-timeout."
@@ -23,6 +29,33 @@ type junitProblem struct {
 
 func (p *junitProblem) hung() bool {
 	return p != nil && strings.Contains(p.Message, "Timeout") && strings.Contains(p.Message, "pytest-timeout")
+}
+
+// message is the failure's message, or the error's if there's no failure.
+// An error is usually setup or teardown going wrong, so the failure in the
+// test itself says more when there are both.
+func message(c junitCase) string {
+	var m string
+	switch {
+	case c.Failure != nil:
+		m = c.Failure.Message
+	case c.Error != nil:
+		m = c.Error.Message
+	}
+	lines := strings.Split(strings.TrimSpace(m), "\n")
+	m = strings.TrimSpace(lines[0])
+	// setup errors start with where it happened ("failed on setup with "file
+	// x.py, line 12") and put the actual error on a line starting with E
+	for _, l := range lines {
+		if strings.HasPrefix(l, "E ") {
+			m = strings.TrimSpace(l[1:])
+			break
+		}
+	}
+	if r := []rune(m); len(r) > maxMessage {
+		m = string(r[:maxMessage]) + "..."
+	}
+	return m
 }
 
 type junitCase struct {
@@ -55,6 +88,8 @@ func ParseJUnit(r io.Reader) ([]TestOutcome, error) {
 				Failed: c.Failure != nil || c.Error != nil,
 				Hung:   c.Failure.hung() || c.Error.hung(),
 				Skip:   c.Skipped != nil,
+
+				Message: message(c),
 			})
 		}
 		for _, child := range s.Suites {

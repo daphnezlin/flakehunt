@@ -283,6 +283,32 @@ func TestMigratesOldDB(t *testing.T) {
 	}
 }
 
+func TestStoreSavesMessages(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runID, _ := store.CreateRun(RunInfo{StartedAt: time.Now(), Image: "zoo"})
+	store.SaveTrial(runID, runner.TrialResult{Trial: runner.Trial{ID: 1}, Tests: []runner.TestOutcome{
+		{Name: "x", Failed: true, Message: "OSError: Couldn't find profile 'default'"},
+		{Name: "hang", Failed: true, Hung: true, Message: "Failed: Timeout (>2.0s) from pytest-timeout."},
+	}})
+	store.SaveTrial(runID, runner.TrialResult{Trial: runner.Trial{ID: 2}, Tests: []runner.TestOutcome{{Name: "x"}, {Name: "hang"}}})
+
+	agg, err := store.LoadAggregate(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := agg.Tests["x"].Errors(); len(errs) != 1 || errs[0].Example != "OSError: Couldn't find profile 'default'" {
+		t.Errorf("x: %+v", errs)
+	}
+	if errs := agg.Tests["hang"].Errors(); len(errs) != 1 || agg.Tests["hang"].Hangs != 1 {
+		t.Errorf("hang: %+v", errs)
+	}
+}
+
 func TestStoreSavesTestTimeout(t *testing.T) {
 	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {

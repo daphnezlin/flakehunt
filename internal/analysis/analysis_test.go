@@ -207,6 +207,30 @@ func TestSeedBeatsChanceTrend(t *testing.T) {
 	}
 }
 
+func TestThreadExceptionLabel(t *testing.T) {
+	// like test_embed_kernel_basic in ipykernel run 36: the seed doesn't
+	// reproduce it, because which test the exception lands on is timing
+	cases := []struct {
+		name  string
+		c     Cause
+		label string
+	}{
+		{"all thread", Cause{Failures: 3, ThreadExceptions: 3, Replays: Count{Runs: 2}}, "thread exception"},
+		{"mixed", Cause{Failures: 3, ThreadExceptions: 2, Replays: Count{Runs: 2}}, "nondeterministic"},
+		{"beats cpu", Cause{Failures: 3, ThreadExceptions: 3, CPUTested: true, CPUq: 0.001, Replays: Count{Runs: 2}}, "thread exception"},
+		// the seed reproducing it says more about where the thread came from
+		{"seed wins", Cause{Failures: 3, ThreadExceptions: 3, BaseRate: 0.1, Replays: Count{Runs: 5, Failures: 5}}, "seed-dependent"},
+	}
+	for _, c := range cases {
+		if got, _ := classify(c.c); got != c.label {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.label)
+		}
+	}
+	if _, detail := classify(cases[2].c); !strings.Contains(detail, "happened more with less cpu") {
+		t.Errorf("cpu trend should be in the detail: %s", detail)
+	}
+}
+
 func TestHangLabel(t *testing.T) {
 	agg := NewAggregate()
 	for i := 0; i < 40; i++ {
