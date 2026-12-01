@@ -165,7 +165,7 @@ func runCmd() *cobra.Command {
 	f.StringVar(&svcCmd, "service-cmd", "", "command for the service container (split on spaces, no quoting)")
 	f.IntVar(&svc.Port, "service-port", 0, "port the service listens on")
 	f.StringVar(&svc.Health, "service-health", "", "shell command that succeeds once the service is ready")
-	f.StringArrayVar(&svc.Env, "service-env", nil, "env var telling tests where the service is, {addr} becomes host:port (repeatable)")
+	f.StringArrayVar(&svc.Env, "service-env", nil, "env var telling tests where the service is, {addr} becomes host:port, {host} and {port} the parts (repeatable)")
 	f.StringVar(&toxiImage, "toxiproxy-image", "ghcr.io/shopify/toxiproxy:2.13.0", "toxiproxy image used to add latency")
 	f.IntVar(&replays, "replays", 5, "reruns of each flaky test's failing seed, to check if the seed alone causes it (0 = off)")
 	f.BoolVar(&polluters, "find-polluters", true, "for seed-dependent tests, check if they fail alone and find which earlier test breaks them")
