@@ -206,7 +206,8 @@ latency in front of it:
   --service-env 'DATABASE_URL=postgres://postgres@{addr}/test'
 ```
 
-`{addr}` becomes the address the tests should connect to.
+`{addr}` becomes the address the tests should connect to, and `{host}` and `{port}` its two
+parts, for tests that read them separately.
 
 ## How it works
 
@@ -347,7 +348,8 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
 - pytest only.
 - Catching rare flakiness takes a lot of full-suite trials: 59 for a test that fails 5% of the time,
   299 for 1% (at 95% probability).
-- Network faults need the tests to read the service address from config (like `DATABASE_URL`).
+- Network faults need the tests to read the service address from config (like `DATABASE_URL`, or
+  a host and port like kombu's `REDIS_HOST` and `REDIS_6379_TCP`).
 - On laptops with mixed fast and slow cores and no fan, parallel trials still affect each other's
   speed even when pinned, so CPU results compare levels within a run rather than exact timings.
 - The polluter search assumes one test is enough to break the victim. If it takes several together,
@@ -395,6 +397,14 @@ To check a fix, build a fork's commit instead and run that image:
 docker build --build-arg IPYKERNEL=https://github.com/<you>/ipykernel/archive/<commit>.tar.gz \
   -t flakehunt-ipykernel-fixed benchmarks/ipykernel
 IMAGE=flakehunt-ipykernel-fixed ./benchmarks/ipykernel/run.sh
+```
+
+kombu's Redis integration tests, with a real Redis per trial (a couple of hours per run, since
+every Redis command waits on the added latency):
+
+```
+docker build -t flakehunt-kombu benchmarks/kombu
+./benchmarks/kombu/run.sh
 ```
 
 [`benchmarks/idoft_expected.py`](benchmarks/idoft_expected.py) makes an `expected.json` for any

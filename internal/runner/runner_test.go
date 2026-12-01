@@ -235,3 +235,11 @@ func TestParseJUnitHang(t *testing.T) {
 		t.Errorf("plain failure isn't a hang: %+v", got[1])
 	}
 }
+
+func TestServiceEnv(t *testing.T) {
+	got := ServiceEnv([]string{"API_URL=http://{addr}", "REDIS_HOST={host}", "REDIS_6379_TCP={port}"}, "toxiproxy:8666")
+	want := []string{"API_URL=http://toxiproxy:8666", "REDIS_HOST=toxiproxy", "REDIS_6379_TCP=8666"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

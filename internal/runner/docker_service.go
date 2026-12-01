@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
@@ -138,9 +137,7 @@ func (d *DockerRunner) startService(ctx context.Context, t Trial) (netName strin
 		}
 	}
 
-	for _, e := range d.service.Env {
-		env = append(env, strings.ReplaceAll(e, "{addr}", addr))
-	}
+	env = append(env, ServiceEnv(d.service.Env, addr)...)
 	return netName, env, cleanup, nil
 }
 
