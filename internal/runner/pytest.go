@@ -22,10 +22,7 @@ func PytestArgs(t Trial, junitPath string, testTimeout time.Duration) []string {
 		"-o", "junit_family=xunit1",
 		"--junitxml=" + junitPath,
 	}
-	if testTimeout > 0 {
-		args = append(args, "-o", "timeout="+strconv.FormatFloat(testTimeout.Seconds(), 'f', -1, 64),
-			"-o", "timeout_method=signal")
-	}
+	args = append(args, TimeoutArgs(testTimeout)...)
 	for _, id := range t.Deselect {
 		args = append(args, "--deselect="+id)
 	}
@@ -36,6 +33,17 @@ func PytestArgs(t Trial, junitPath string, testTimeout time.Duration) []string {
 		args = append(args, t.Tests...)
 	}
 	return args
+}
+
+// TimeoutArgs is the per-test timeout part of the pytest command, nil when
+// it's off. Repro commands use it too, so they run tests with the same timeout
+// as the trial did instead of the project's own.
+func TimeoutArgs(testTimeout time.Duration) []string {
+	if testTimeout <= 0 {
+		return nil
+	}
+	return []string{"-o", "timeout=" + strconv.FormatFloat(testTimeout.Seconds(), 'f', -1, 64),
+		"-o", "timeout_method=signal"}
 }
 
 // NodeID turns junit attributes into a pytest node id, e.g.

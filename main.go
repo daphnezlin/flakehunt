@@ -99,13 +99,16 @@ func runCmd() *cobra.Command {
 				BaseSeed: baseSeed, Replays: replays, FindPolluters: polluters,
 				FocusBatch: focusN, FocusLooks: focusMax, Log: os.Stderr,
 			}
-			runID, err := db.CreateRun(store.RunInfo{
+			info := store.RunInfo{
 				StartedAt: time.Now(), Image: image, BaseSeed: baseSeed, Workers: workers,
 				CPULevels: cpuLevels, LatencyLevels: latencies, Service: svc.Image, Alpha: cfg.Alpha(), Env: env,
-			})
+				TestTimeout: testTO,
+			}
+			runID, err := db.CreateRun(info)
 			if err != nil {
 				return fmt.Errorf("save run: %w", err)
 			}
+			info.ID = runID
 
 			fmt.Fprintf(os.Stderr, "run #%d: %d trials of %s with %d workers, cpu levels %s",
 				runID, runs, image, workers, report.FormatLevels(cpuLevels))
@@ -133,7 +136,7 @@ func runCmd() *cobra.Command {
 
 			agg := res.Agg
 			causes := res.Causes()
-			report.Print(agg, causes, image, env)
+			report.Print(info, agg, causes)
 			fmt.Printf("\nsaved as run #%d in %s (see it again with: %s report %d)\n", runID, dbPath, os.Args[0], runID)
 
 			if markdown != "" {
@@ -261,7 +264,7 @@ func reportCmd() *cobra.Command {
 			}
 			fmt.Printf("run #%d, %s, %d trials, %d workers\n\n",
 				run.ID, run.StartedAt.Local().Format("2006-01-02 15:04"), agg.Trials, run.Workers)
-			report.Print(agg, causes, run.Image, run.Env)
+			report.Print(run, agg, causes)
 			return nil
 		},
 	}

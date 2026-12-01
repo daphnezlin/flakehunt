@@ -29,7 +29,8 @@ Likely causes:
 
 Reproduce:
   tests.test_order::test_no_users_initially
-    docker run --rm flaky-zoo pytest -q -p no:cacheprovider --randomly-seed=388634590 \
+    docker run --rm -e FLAKY_ZOO_RACE_WAIT=0.045 flaky-zoo pytest -q -p no:cacheprovider --randomly-seed=388634590 \
+      -o timeout=2 -o timeout_method=signal \
       --randomly-dont-reorganize tests/test_order.py::test_create_users tests/test_order.py::test_no_users_initially
 
 tests marked stable passed all 60 runs, so one failing more than 4.9% of the time had a 95%
@@ -185,7 +186,7 @@ Useful `run` flags:
 | `--focus-batch` | 36 | trials per focus batch, 0 turns focusing off |
 | `--focus-batches` | 10 | most focus batches before giving up on a test |
 | `--replays` | 5 | most reruns of each failing seed per round. Seeds whose tests rarely fail need fewer, and tests that fail often anyway get up to 3 rounds |
-| `--test-timeout` | 1m | per-test timeout, a test that hits it counts as a hang |
+| `--test-timeout` | 1m | per-test timeout, a test that hits it counts as a hang. It replaces the project's own pytest-timeout setting, and repro commands pass it too |
 | `--workers` | half your cores | trials at once |
 
 At the end of a run it prints what the run cost: trials per stage, test executions, and how long

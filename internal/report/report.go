@@ -20,14 +20,20 @@ type repro struct {
 	Minimal bool   // only the tests needed, from the polluter search
 }
 
-func reproFor(s *analysis.TestStats, c *analysis.Cause, image string, env []string) repro {
+func reproFor(s *analysis.TestStats, c *analysis.Cause, run store.RunInfo) repro {
 	var envFlags strings.Builder
-	for _, e := range env {
+	for _, e := range run.Env {
 		envFlags.WriteString(" -e " + e)
 	}
 	t := s.Failing[0]
 	base := fmt.Sprintf("docker run --rm%%s%s %s pytest -q -p no:cacheprovider --randomly-seed=%d",
-		envFlags.String(), image, t.Seed)
+		envFlags.String(), run.Image, t.Seed)
+	// the trial overrode the project's own pytest-timeout settings, so the
+	// command has to as well. Without it, a test that took longer than the
+	// project allows but less than flakehunt did fails here and not in the run
+	if args := runner.TimeoutArgs(run.TestTimeout); len(args) > 0 {
+		base += " " + strings.Join(args, " ")
+	}
 
 	if c != nil && c.Polluter != nil {
 		p := c.Polluter
@@ -86,7 +92,7 @@ func fixFor(label string) string {
 }
 
 // Print writes the report to the terminal.
-func Print(agg *analysis.Aggregate, causes []analysis.Cause, image string, env []string) {
+func Print(run store.RunInfo, agg *analysis.Aggregate, causes []analysis.Cause) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "TEST\tFAILED\tRATE\t95% CI\tVERDICT")
 	var flaky []*analysis.TestStats
@@ -147,7 +153,7 @@ func Print(agg *analysis.Aggregate, causes []analysis.Cause, image string, env [
 	byName := analysis.CausesByName(causes)
 	fmt.Println("\nReproduce (a trial where each flaky test failed):")
 	for _, s := range flaky {
-		r := reproFor(s, byName[s.Name], image, env)
+		r := reproFor(s, byName[s.Name], run)
 		fmt.Printf("  %s\n    %s\n", s.Name, r.Cmd)
 		if r.Note != "" {
 			fmt.Printf("    (%s)\n", r.Note)
@@ -219,7 +225,7 @@ func WriteMarkdown(w io.Writer, run store.RunInfo, agg *analysis.Aggregate, caus
 		fmt.Fprintf(&b, "Failed %d of %d runs (%.1f%%, 95%% CI %.1f-%.1f%%) on the same code.\n\n",
 			s.Failures, s.Runs, 100*s.Rate(), 100*low, 100*high)
 
-		r := reproFor(s, c, run.Image, run.Env)
+		r := reproFor(s, c, run)
 		b.WriteString("### Reproduce\n\n")
 		if r.Minimal {
 			b.WriteString("Only the tests needed to trigger it:\n\n")
