@@ -136,7 +136,8 @@ func TestReproUsesTheRunsTestTimeout(t *testing.T) {
 }
 
 func TestFixForEveryLabel(t *testing.T) {
-	for _, l := range []string{"timing", "network", "timing + network", "order-dependent", "random data", "seed + timing", "hang"} {
+	for _, l := range []string{"timing", "network", "timing + network", "order-dependent", "random data", "seed + timing", "hang",
+		"thread exception", "unraisable exception"} {
 		if fixFor(l) == fixFor("unknown") {
 			t.Errorf("no specific fix for %q", l)
 		}

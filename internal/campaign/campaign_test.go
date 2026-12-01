@@ -686,3 +686,113 @@ func TestExtremes(t *testing.T) {
 		t.Errorf("latency: %v", got)
 	}
 }
+
+// pairSuite has 4 victims, each broken by its own polluter: v1 fails when p1
+// ran before it, and so on. The full-suite order is a shuffle by seed, so the
+// victims fail in different trials and their searches can run at once.
+type pairSuite struct {
+	mu      sync.Mutex
+	running int // polluter probes running right now
+	most    int // the most that ever ran at once
+}
+
+func (p *pairSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult {
+	order := t.Tests
+	if len(order) == 0 {
+		order = []string{"t.py::p1", "t.py::p2", "t.py::p3", "t.py::p4", "t.py::v1", "t.py::v2", "t.py::v3", "t.py::v4"}
+		rand.New(rand.NewSource(t.Seed)).Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+	}
+	if len(t.Deselect) > 0 {
+		var kept []string
+		for _, id := range order {
+			if !contains(t.Deselect, id) {
+				kept = append(kept, id)
+			}
+		}
+		order = kept
+	}
+	if t.Probe == "polluter" {
+		p.mu.Lock()
+		p.running++
+		p.most = max(p.most, p.running)
+		p.mu.Unlock()
+		// long enough that searches running at once overlap
+		time.Sleep(5 * time.Millisecond)
+		defer func() {
+			p.mu.Lock()
+			p.running--
+			p.mu.Unlock()
+		}()
+	}
+
+	ran := map[string]bool{}
+	var out []runner.TestOutcome
+	for _, id := range order {
+		name := "m::" + strings.TrimPrefix(id, "t.py::")
+		failed := false
+		if strings.HasPrefix(name, "m::v") {
+			failed = ran["t.py::p"+name[len("m::v"):]]
+		}
+		ran[id] = true
+		out = append(out, runner.TestOutcome{Name: name, NodeID: id, Failed: failed})
+	}
+	return runner.TrialResult{Trial: t, Tests: out}
+}
+
+func TestCampaignSearchesPollutersInParallel(t *testing.T) {
+	run := func(workers int) (Result, int) {
+		suite := &pairSuite{}
+		cfg := Config{DetectTrials: 20, Workers: workers, BaseSeed: 7, CPULevels: []float64{0}, LatencyLevels: []int{0},
+			Replays: 5, FindPolluters: true}
+		db, runID := newRun(t, cfg)
+		res, err := New(cfg, db, runID, suite).Run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, suite.most
+	}
+
+	one, mostOne := run(1)
+	four, mostFour := run(4)
+	if mostOne != 1 {
+		t.Errorf("one worker ran %d probes at once", mostOne)
+	}
+	if mostFour < 2 || mostFour > 4 {
+		t.Errorf("four workers ran at most %d probes at once, want 2 to 4", mostFour)
+	}
+	// same answers either way
+	for _, v := range []string{"m::v1", "m::v2", "m::v3", "m::v4"} {
+		a, b := one.Polluters[v], four.Polluters[v]
+		if a.Polluter != "m::p"+v[len("m::v"):] || a.Polluter != b.Polluter {
+			t.Errorf("%s: one worker found %q, four found %q", v, a.Polluter, b.Polluter)
+		}
+	}
+	// probe counts can differ: one at a time, each search can try the polluters
+	// the earlier ones found, which here are never the right one
+}
+
+func TestNextWaveSpreadsSameTrialVictims(t *testing.T) {
+	// a, b and c failed first in trial 1, d in trial 2: a and d search
+	// together, and b and c wait for what a's search finds
+	agg := analysis.NewAggregate()
+	agg.Add(runner.TrialResult{Trial: runner.Trial{ID: 1, Seed: 10}, Tests: []runner.TestOutcome{
+		{Name: "a", Failed: true}, {Name: "b", Failed: true}, {Name: "c", Failed: true}}})
+	agg.Add(runner.TrialResult{Trial: runner.Trial{ID: 2, Seed: 20}, Tests: []runner.TestOutcome{{Name: "d", Failed: true}}})
+	c := &Campaign{cfg: Config{Workers: 4}, res: Result{Agg: agg}}
+
+	todo := []analysis.Cause{{Test: "a"}, {Test: "b"}, {Test: "c"}, {Test: "d"}}
+	var waves [][]string
+	for len(todo) > 0 {
+		var wave []analysis.Cause
+		wave, todo = c.nextWave(todo)
+		var names []string
+		for _, w := range wave {
+			names = append(names, w.Test)
+		}
+		waves = append(waves, names)
+	}
+	want := [][]string{{"a", "d"}, {"b"}, {"c"}}
+	if !reflect.DeepEqual(waves, want) {
+		t.Errorf("waves %v, want %v", waves, want)
+	}
+}

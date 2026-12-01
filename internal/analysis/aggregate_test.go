@@ -164,3 +164,20 @@ func TestErrorKey(t *testing.T) {
 		t.Error("different exceptions shouldn't group")
 	}
 }
+
+func TestAggregateCountsUnraisables(t *testing.T) {
+	agg := NewAggregate()
+	// both real messages from ipykernel run 38 and pytest 9
+	for i, m := range []string{
+		"ExceptionGroup: multiple unraisable exception warnings (4 sub-exceptions)",
+		"pytest.PytestUnraisableExceptionWarning: Exception ignored in: <function Kernel.__del__ at 0x7f3a>",
+		"pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Heartbeat",
+		"AssertionError: assert 1 == 2",
+	} {
+		agg.Add(runner.TrialResult{Trial: runner.Trial{ID: i}, Tests: []runner.TestOutcome{{Name: "x", Failed: true, Message: m}}})
+	}
+	s := agg.Tests["x"]
+	if s.Unraisables != 2 || s.ThreadExceptions != 1 {
+		t.Errorf("unraisables %d, thread exceptions %d", s.Unraisables, s.ThreadExceptions)
+	}
+}

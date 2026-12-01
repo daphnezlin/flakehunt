@@ -17,6 +17,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/daphnezlin/flakehunt/internal/analysis"
@@ -110,7 +111,10 @@ type Campaign struct {
 	rn     runner.Runner
 	lastID int // highest trial id used so far
 	res    Result
-	now    func() time.Time // a fake clock in tests
+	// guards lastID and res while polluter searches run in parallel. Every
+	// other stage records results from one goroutine
+	mu  sync.Mutex
+	now func() time.Time // a fake clock in tests
 
 	focused map[string]int  // focus batches each test has been in
 	dropped map[string]bool // tests no longer focused for showing no effect
@@ -386,66 +390,127 @@ func replayCut(order []runner.TestOutcome, targets []string) []string {
 	return cut
 }
 
-// findPolluters runs FindPolluter for every seed-dependent test. Probes run
-// one at a time since each step of the search depends on the last one.
+// findPolluters runs FindPolluter for every seed-dependent test.
+//
+// Each search is a chain of probes where the next one depends on the last, so
+// one search can't use more than one worker. Searches for different tests
+// don't depend on each other though, so up to Workers of them run at once.
 //
 // Polluters already found are passed on to later searches. When one test
 // breaks many others, every victim after the first is checked against it in
-// one probe instead of a full binary search.
+// one probe instead of a full binary search. To keep that, searches run in
+// waves: every search in a wave starts with the polluters found by earlier
+// waves, and tests that failed in the same trial go in different waves (see
+// nextWave). It doesn't depend on which search finished first, so the same
+// probe results always give the same answers.
 func (c *Campaign) findPolluters(ctx context.Context) error {
-	var known []string
 	// every test whose failing seed failed every replay, even if a trend test
 	// also flagged cpu or latency: a chance trend shouldn't stop us finding the
 	// real cause and a minimal repro
+	var todo []analysis.Cause
 	for _, cause := range analysis.AnalyzeAt(c.res.Agg, c.res.Replays, nil, c.res.Alpha) {
-		if !cause.SeedDetermined() {
-			continue
+		if cause.SeedDetermined() {
+			todo = append(todo, cause)
 		}
-		s := c.res.Agg.Tests[cause.Test]
-		seed := s.Failing[0].Seed
-		victim, before := splitAt(s.FirstFailure, cause.Test)
+	}
 
-		fmt.Fprintf(c.cfg.Log, "  searching for what breaks %s\n", cause.Test)
-		var saveErr error
-		probeFn := func(nodeIDs []string, seed int64) (bool, bool, error) {
-			if ctx.Err() != nil {
-				return false, false, ctx.Err()
-			}
-			c.lastID++
-			res := c.rn.Run(ctx, runner.Trial{ID: c.lastID, Seed: seed, ReplayFor: []string{cause.Test}, Probe: "polluter", Tests: nodeIDs})
-			if err := c.record(res, probe); err != nil {
-				saveErr = err
-				return false, false, err
-			}
-			if res.Err != nil {
-				return false, false, res.Err
-			}
-			if res.TimedOut {
-				return false, false, fmt.Errorf("timed out")
-			}
-			for _, o := range res.Tests {
-				// a skip counts as a pass. A test that skips itself when nothing
-				// broke it would otherwise never look like it passed alone
-				if o.Name == cause.Test {
-					return o.Failed, true, nil
-				}
-			}
-			return false, false, nil
+	var known []string
+	for len(todo) > 0 && ctx.Err() == nil {
+		var wave []analysis.Cause
+		wave, todo = c.nextWave(todo)
+		results := make([]analysis.PolluterResult, len(wave))
+		errs := make([]error, len(wave))
+		var wg sync.WaitGroup
+		for i, cause := range wave {
+			fmt.Fprintf(c.cfg.Log, "  searching for what breaks %s\n", cause.Test)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				results[i], errs[i] = c.searchPolluter(ctx, cause, known)
+			}()
 		}
+		wg.Wait()
 
-		result := analysis.FindPolluter(victim, before, known, seed, cause.BaseRate, probeFn)
-		if saveErr != nil {
-			return saveErr
+		// saved in order, so the db and the log don't depend on timing
+		for i, cause := range wave {
+			if errs[i] != nil {
+				return errs[i]
+			}
+			result := results[i]
+			if result.Polluter != "" && !contains(known, result.Polluter) {
+				known = append(known, result.Polluter)
+			}
+			if err := c.db.SavePolluter(c.runID, cause.Test, result); err != nil {
+				return err
+			}
+			c.res.Polluters[cause.Test] = result
 		}
-		if result.Polluter != "" && !contains(known, result.Polluter) {
-			known = append(known, result.Polluter)
-		}
-		if err := c.db.SavePolluter(c.runID, cause.Test, result); err != nil {
-			return err
-		}
-		c.res.Polluters[cause.Test] = result
 	}
 	return nil
+}
+
+// nextWave picks up to Workers searches to run together. Tests that failed in
+// the same trial were probably broken by the same test, so only the first of
+// them goes in a wave and the rest wait: once its polluter is known, each of
+// them takes 2 probes instead of a whole search. In ipykernel, 8 tests failed
+// in the same trial after test_embed_kernel_func, and searching them together
+// would have meant 8 full searches.
+func (c *Campaign) nextWave(todo []analysis.Cause) (wave, rest []analysis.Cause) {
+	seeds := map[int64]bool{}
+	for _, cause := range todo {
+		seed := c.res.Agg.Tests[cause.Test].Failing[0].Seed
+		if len(wave) < max(1, c.cfg.Workers) && !seeds[seed] {
+			seeds[seed] = true
+			wave = append(wave, cause)
+		} else {
+			rest = append(rest, cause)
+		}
+	}
+	return wave, rest
+}
+
+// searchPolluter is one test's polluter search. It runs on its own goroutine,
+// so anything shared goes through c.mu.
+func (c *Campaign) searchPolluter(ctx context.Context, cause analysis.Cause, known []string) (analysis.PolluterResult, error) {
+	s := c.res.Agg.Tests[cause.Test]
+	seed := s.Failing[0].Seed
+	victim, before := splitAt(s.FirstFailure, cause.Test)
+
+	var saveErr error
+	probeFn := func(nodeIDs []string, seed int64) (bool, bool, error) {
+		if ctx.Err() != nil {
+			return false, false, ctx.Err()
+		}
+		c.mu.Lock()
+		c.lastID++
+		id := c.lastID
+		c.mu.Unlock()
+		res := c.rn.Run(ctx, runner.Trial{ID: id, Seed: seed, ReplayFor: []string{cause.Test}, Probe: "polluter", Tests: nodeIDs})
+		c.mu.Lock()
+		err := c.record(res, probe)
+		c.mu.Unlock()
+		if err != nil {
+			saveErr = err
+			return false, false, err
+		}
+		if res.Err != nil {
+			return false, false, res.Err
+		}
+		if res.TimedOut {
+			return false, false, fmt.Errorf("timed out")
+		}
+		for _, o := range res.Tests {
+			// a skip counts as a pass. A test that skips itself when nothing
+			// broke it would otherwise never look like it passed alone
+			if o.Name == cause.Test {
+				return o.Failed, true, nil
+			}
+		}
+		return false, false, nil
+	}
+
+	result := analysis.FindPolluter(victim, before, known, seed, cause.BaseRate, probeFn)
+	return result, saveErr
 }
 
 // focus runs batches of trials containing only the tests whose cause is

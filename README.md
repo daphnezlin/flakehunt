@@ -193,8 +193,8 @@ At the end of a run it prints what the run cost: trials per stage, test executio
 each stage took with its share of the total, e.g.
 `time per stage: detect 30m0s (75%), replays 2m0s (5%), focus 8m0s (20%)`. That shows where
 speeding things up would pay off. Detection is one big batch of independent trials, so it gains
-the most from more workers or machines. The polluter search runs one probe at a time, so it
-gains nothing from them.
+the most from more workers or machines. Each polluter search is a chain of probes, but searches
+for different tests run at the same time, up to `--workers` of them.
 
 If the tests talk to a service (an api, a database), flakehunt can add network
 latency in front of it:
@@ -225,7 +225,8 @@ parts, for tests that read them separately.
      their seed seems to explain them too
    - tests whose every failure was an exception in a background thread (pytest's
      `PytestUnhandledThreadExceptionWarning`) are labelled thread exceptions, unless the seed
-     reproduces them
+     reproduces them. Exceptions from somewhere else outside the test, like a `__del__` method
+     (`PytestUnraisableExceptionWarning`), are labelled unraisable exceptions the same way
    - every failure's error message is saved, and the report groups a test's failures by error.
      Messages that only differ in numbers, like thread names, addresses or timeouts, count as the
      same error
@@ -304,6 +305,15 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
   135 times and found the same polluter 27 times. Replays now go per failing seed instead of per
   test, and the polluter search tries polluters it already found before doing a binary search.
   That cut the run's test executions by 68% with the same results.
+- **Polluter searches run side by side.** Each search has to wait on its own last probe, so one
+  search only ever uses one worker, and on ipykernel the search stage took 13.5 of 46 minutes
+  while the other 4 workers sat idle. Searches for different tests don't depend on each other,
+  so they now run in waves of up to `--workers`. Two things keep the shortcut above: every wave
+  starts with the polluters earlier waves found, and tests that failed in the same trial go in
+  different waves, since one test probably broke all of them. In run 38, 8 tests failed in the
+  same trial after `test_embed_kernel_func`; searched together they'd each need a full search,
+  but one at a time the first finds it and the rest take 2 probes each. Waves don't depend on
+  which search finishes first, so the same probe results always give the same answers.
 - **Replays only as many and as long as they need to be.** On ipykernel, replays were the slowest
   stage (34 of 72 minutes): each one reran the whole suite, and every failing seed got 5. Now a
   seed gets just enough that a test it doesn't cause would pass at least one 99.9% of the time:
@@ -325,7 +335,11 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
   and raised during whatever test was running by then, and pytest blamed that test. So a different
   test failed each time, the seed couldn't reproduce it, and flakehunt called them nondeterministic.
   The error message says exactly what happened, so it's used as evidence the same way a timeout is
-  for hangs.
+  for hangs. Run 38 showed the other half of this: `test_embed_kernel_reentrant` failed 12 times,
+  every one from that same thread, and its seed reproduced it, so it was labelled order-dependent
+  with "fails only when several earlier tests run together". True, but it sent you looking for the
+  wrong thing. When every failure is a thread exception, the detail now says an earlier test
+  started a thread that died during this one.
 - **Skips count as passes.** ipykernel's `test_pylab` skips itself when matplotlib isn't
   installed, but its fixture runs first. In runs where `test_embed_kernel_func` broke the
   in-process kernel, the fixture failed before the test got to its skip. flakehunt used to drop

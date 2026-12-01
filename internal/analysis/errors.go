@@ -34,12 +34,24 @@ func threadException(msg string) bool {
 	return strings.Contains(msg, "PytestUnhandledThreadExceptionWarning")
 }
 
+// unraisable is pytest's message when an exception happened somewhere nothing
+// could catch it, like a __del__ method or a callback after an object was
+// garbage collected. Like a thread exception, it's blamed on whatever test is
+// running at the time. Several at once come as one ExceptionGroup
+func unraisable(msg string) bool {
+	return strings.Contains(msg, "PytestUnraisableExceptionWarning") ||
+		strings.Contains(msg, "unraisable exception warnings")
+}
+
 func (s *TestStats) addError(msg string) {
 	if msg == "" {
 		return // runs from before messages were saved
 	}
-	if threadException(msg) {
+	switch {
+	case threadException(msg):
 		s.ThreadExceptions++
+	case unraisable(msg):
+		s.Unraisables++
 	}
 	if s.errors == nil {
 		s.errors = map[string]*ErrorGroup{}
