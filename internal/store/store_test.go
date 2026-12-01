@@ -277,6 +277,28 @@ func TestMigratesOldDB(t *testing.T) {
 	if version != len(migrations) {
 		t.Errorf("user_version = %d, want %d", version, len(migrations))
 	}
+	// old runs didn't save their test timeout, which isn't the same as it being off
+	if run, err := store.GetRun(runs[0].ID); err != nil || run.TestTimeout >= 0 {
+		t.Errorf("old run's test timeout should be unknown (negative), got %v %v", run.TestTimeout, err)
+	}
+}
+
+func TestStoreSavesTestTimeout(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for _, want := range []time.Duration{time.Minute, 2500 * time.Millisecond, 0} {
+		runID, err := store.CreateRun(RunInfo{StartedAt: time.Now(), Image: "zoo", TestTimeout: want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run, _ := store.GetRun(runID); run.TestTimeout != want {
+			t.Errorf("saved %v, got back %v", want, run.TestTimeout)
+		}
+	}
 }
 
 func TestStoreSavesLatency(t *testing.T) {

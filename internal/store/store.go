@@ -102,6 +102,11 @@ var migrations = []string{
 	`
 	ALTER TABLE polluters ADD COLUMN any_seed INTEGER NOT NULL DEFAULT 0;
 	`,
+	// 10: per-test timeout in seconds, so repro commands can use the same one.
+	// -1 for runs from before it was saved
+	`
+	ALTER TABLE runs ADD COLUMN test_timeout REAL NOT NULL DEFAULT -1;
+	`,
 }
 
 type Store struct {
@@ -120,7 +125,10 @@ type RunInfo struct {
 	Service       string  // service image, "" if none
 	Alpha         float64 // significance threshold the run's verdicts use
 	Env           []string
-	Trials        int // only filled in by ListRuns
+	// per-test timeout the trials ran with, 0 = off, negative = not saved
+	// (runs from before migration 10)
+	TestTimeout time.Duration
+	Trials      int // only filled in by ListRuns
 }
 
 func OpenStore(path string) (*Store, error) {
@@ -211,10 +219,11 @@ func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) CreateRun(r RunInfo) (int64, error) {
 	res, err := s.db.Exec(
-		`INSERT INTO runs (started_at, image, base_seed, workers, cpus, cpu_levels, latency_levels, service, alpha, env)
-		VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+		`INSERT INTO runs (started_at, image, base_seed, workers, cpus, cpu_levels, latency_levels, service, alpha, env, test_timeout)
+		VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
 		r.StartedAt.UTC().Format(time.RFC3339), r.Image, r.BaseSeed, r.Workers, joinFloats(r.CPULevels),
 		joinFloats(intsToFloats(r.LatencyLevels)), r.Service, alphaOrDefault(r.Alpha), strings.Join(r.Env, "\n"),
+		r.TestTimeout.Seconds(),
 	)
 	if err != nil {
 		return 0, err
@@ -314,10 +323,11 @@ func (s *Store) ListRuns() ([]RunInfo, error) {
 func (s *Store) GetRun(runID int64) (RunInfo, error) {
 	var r RunInfo
 	var started, levels, latencies, env string
+	var timeout float64
 	err := s.db.QueryRow(
-		`SELECT id, started_at, finished_at IS NOT NULL, image, base_seed, workers, cpu_levels, latency_levels, service, alpha, env
+		`SELECT id, started_at, finished_at IS NOT NULL, image, base_seed, workers, cpu_levels, latency_levels, service, alpha, env, test_timeout
 		FROM runs WHERE id = ?`, runID,
-	).Scan(&r.ID, &started, &r.Finished, &r.Image, &r.BaseSeed, &r.Workers, &levels, &latencies, &r.Service, &r.Alpha, &env)
+	).Scan(&r.ID, &started, &r.Finished, &r.Image, &r.BaseSeed, &r.Workers, &levels, &latencies, &r.Service, &r.Alpha, &env, &timeout)
 	if err == sql.ErrNoRows {
 		return r, fmt.Errorf("no run with id %d", runID)
 	}
@@ -330,6 +340,7 @@ func (s *Store) GetRun(runID int64) (RunInfo, error) {
 	if env != "" {
 		r.Env = strings.Split(env, "\n")
 	}
+	r.TestTimeout = time.Duration(timeout * float64(time.Second))
 	return r, nil
 }
 

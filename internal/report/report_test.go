@@ -102,14 +102,36 @@ func TestWriteMarkdownFile(t *testing.T) {
 func TestReproForLatency(t *testing.T) {
 	s := &analysis.TestStats{Failing: []runner.Trial{{Seed: 5, CPUs: 0.5, LatencyMS: 150}}}
 	network := &analysis.Cause{NetTested: true, NetQ: 0.001}
-	r := reproFor(s, network, "zoo", nil)
+	r := reproFor(s, network, store.RunInfo{Image: "zoo"})
 	if !strings.Contains(r.Cmd, "--cpus 0.5") || !strings.Contains(r.Note, "--latency-levels 150") || r.Minimal {
 		t.Errorf("got %+v", r)
 	}
 	// a timing test that happened to fail with latency shouldn't point at the network
 	timing := &analysis.Cause{NetTested: true, NetQ: 0.8, CPUTested: true, CPUq: 0.001}
-	if r := reproFor(s, timing, "zoo", nil); r.Note != "" {
+	if r := reproFor(s, timing, store.RunInfo{Image: "zoo"}); r.Note != "" {
 		t.Errorf("latency note on a non-network test: %q", r.Note)
+	}
+}
+
+func TestReproUsesTheRunsTestTimeout(t *testing.T) {
+	// ipykernel sets timeout = 30 in its own config, and flakehunt's 1m
+	// overrides it. A repro without the override used 30s, so a slow test
+	// failed there but never in the run
+	s := &analysis.TestStats{Failing: []runner.Trial{{Seed: 5}}}
+	run := store.RunInfo{Image: "zoo", TestTimeout: time.Minute}
+	if r := reproFor(s, nil, run); !strings.Contains(r.Cmd, "--randomly-seed=5 -o timeout=60 -o timeout_method=signal") {
+		t.Errorf("whole suite: %s", r.Cmd)
+	}
+	order := &analysis.Cause{Polluter: &analysis.PolluterResult{PolluterNode: "t.py::a", VictimNode: "t.py::b"}}
+	r := reproFor(s, order, run)
+	if !r.Minimal || !strings.HasSuffix(r.Cmd, "-o timeout=60 -o timeout_method=signal --randomly-dont-reorganize t.py::a t.py::b") {
+		t.Errorf("minimal: %s", r.Cmd)
+	}
+	// off, or a run from before the timeout was saved: leave the project's own
+	for _, d := range []time.Duration{0, -time.Second} {
+		if r := reproFor(s, nil, store.RunInfo{Image: "zoo", TestTimeout: d}); strings.Contains(r.Cmd, "timeout") {
+			t.Errorf("timeout %v: %s", d, r.Cmd)
+		}
 	}
 }
 

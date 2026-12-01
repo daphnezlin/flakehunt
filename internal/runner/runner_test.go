@@ -180,6 +180,9 @@ func TestPytestArgsTimeout(t *testing.T) {
 	if !strings.Contains(args, "-o timeout=2 -o timeout_method=signal") {
 		t.Errorf("got %s", args)
 	}
+	if args := strings.Join(PytestArgs(Trial{Seed: 7}, "/r/j.xml", 0), " "); strings.Contains(args, "timeout") {
+		t.Errorf("timeout off shouldn't set one: %s", args)
+	}
 }
 
 func TestParseJUnitHang(t *testing.T) {
