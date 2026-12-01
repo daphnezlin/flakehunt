@@ -415,9 +415,7 @@ func (s *Store) LoadReplays(runID int64) (map[string]*analysis.Count, error) {
 		if err := rows.Scan(&test, &outcome); err != nil {
 			return nil, err
 		}
-		if outcome == "skip" {
-			continue
-		}
+		// a skip counts as a pass, same as countReplay
 		c := replays[test]
 		if c == nil {
 			c = &analysis.Count{}

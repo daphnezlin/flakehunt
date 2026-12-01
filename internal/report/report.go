@@ -308,6 +308,9 @@ func evidence(c analysis.Cause) []string {
 	if c.Hangs > 0 {
 		ev = append(ev, fmt.Sprintf("hit the per-test timeout in %d of %d failures", c.Hangs, c.Failures))
 	}
+	if c.Skips > 0 {
+		ev = append(ev, fmt.Sprintf("skipped in %d runs, counted as passes", c.Skips))
+	}
 	return ev
 }
 

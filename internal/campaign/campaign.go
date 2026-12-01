@@ -224,7 +224,8 @@ func countReplay(counts map[string]*analysis.Count, res runner.TrialResult) {
 		targets[name] = true
 	}
 	for _, o := range res.Tests {
-		if !targets[o.Name] || o.Skip {
+		// a skip counts as a pass, like in the detection counts
+		if !targets[o.Name] {
 			continue
 		}
 		cnt := counts[o.Name]
@@ -423,7 +424,9 @@ func (c *Campaign) findPolluters(ctx context.Context) error {
 				return false, false, fmt.Errorf("timed out")
 			}
 			for _, o := range res.Tests {
-				if o.Name == cause.Test && !o.Skip {
+				// a skip counts as a pass. A test that skips itself when nothing
+				// broke it would otherwise never look like it passed alone
+				if o.Name == cause.Test {
 					return o.Failed, true, nil
 				}
 			}

@@ -29,6 +29,7 @@ type Cause struct {
 	Replays   Count // reruns of a failing seed with no cpu limit
 	Polluter  *PolluterResult
 	Hangs     int // failures that hit the per-test timeout
+	Skips     int // runs where it skipped, counted as passes
 	Failures  int
 	BaseRate  float64 // how often it fails in full-suite trials, whatever the seed
 	Alpha     float64 // threshold the q-values were compared against
@@ -163,7 +164,7 @@ func AnalyzeAt(agg *Aggregate, replays map[string]*Count, polluters map[string]P
 		if !s.Flaky() {
 			continue
 		}
-		c := Cause{Test: s.Name, Alpha: alpha, Hangs: s.Hangs, Failures: s.Failures, BaseRate: s.FullSuiteRate()}
+		c := Cause{Test: s.Name, Alpha: alpha, Hangs: s.Hangs, Skips: s.Skips, Failures: s.Failures, BaseRate: s.FullSuiteRate()}
 		i := len(causes)
 		if p := TrendPValue(s.CPULevels(), CPUScores(s.CPULevels()), strata(s.StrataCPU), rng); !math.IsNaN(p) {
 			c.CPUTested, c.CPUp = true, p

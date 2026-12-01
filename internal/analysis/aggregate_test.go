@@ -44,6 +44,37 @@ func TestAggregateCounts(t *testing.T) {
 	}
 }
 
+func TestAggregateSkipsCountAsPasses(t *testing.T) {
+	// like ipykernel's test_pylab: it skips itself when matplotlib is missing,
+	// but its fixture fails first when an earlier test broke things. Its skips
+	// have to count, or it looks like it fails every run
+	agg := NewAggregate()
+	add := func(cpus float64, o runner.TestOutcome) {
+		o.Name = "m::pylab"
+		agg.Add(runner.TrialResult{Trial: runner.Trial{CPUs: cpus}, Tests: []runner.TestOutcome{o}})
+	}
+	add(0, runner.TestOutcome{Skip: true})
+	add(0, runner.TestOutcome{Skip: true})
+	add(0.5, runner.TestOutcome{Skip: true})
+	add(0.5, runner.TestOutcome{Failed: true})
+	add(0, runner.TestOutcome{Skip: true})
+
+	s := agg.Tests["m::pylab"]
+	if s == nil || s.Runs != 5 || s.Failures != 1 || s.Skips != 4 || !s.Flaky() {
+		t.Fatalf("stats: %+v", s)
+	}
+	// the skips from before its first failure count under their own conditions
+	if c := s.ByCPU[0]; c.Runs != 3 || c.Failures != 0 {
+		t.Errorf("no limit: %+v", *c)
+	}
+	if c := s.ByCPU[0.5]; c.Runs != 2 || c.Failures != 1 {
+		t.Errorf("half a cpu: %+v", *c)
+	}
+	if c := s.StrataCPU[""][0]; c.Runs != 3 {
+		t.Errorf("strata: %+v", *c)
+	}
+}
+
 func TestAggregateByCPU(t *testing.T) {
 	agg := NewAggregate()
 	add := func(cpus float64, failed bool) {

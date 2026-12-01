@@ -134,3 +134,13 @@ func TestSensitivity(t *testing.T) {
 		t.Error("no tests should give no line")
 	}
 }
+
+func TestEvidenceShowsSkips(t *testing.T) {
+	ev := evidence(analysis.Cause{Skips: 51})
+	if len(ev) != 1 || ev[0] != "skipped in 51 runs, counted as passes" {
+		t.Errorf("got %q", ev)
+	}
+	if ev := evidence(analysis.Cause{}); len(ev) != 0 {
+		t.Errorf("no skips shouldn't add a line, got %q", ev)
+	}
+}
