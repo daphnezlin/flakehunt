@@ -217,7 +217,8 @@ parts, for tests that read them separately.
    code is flaky. Failure rates come with Wilson confidence intervals.
 2. **Isolate.** Each trial is pinned to its own CPU cores. With a service, each trial gets its own
    private Docker network and its own copy of the service, with a
-   [Toxiproxy](https://github.com/Shopify/toxiproxy) in front of it when latency is added.
+   [Toxiproxy](https://github.com/Shopify/toxiproxy) in front of it whenever the run adds latency,
+   including the trials with none added, so the delay is the only thing that changes.
 3. **Explain.** For each flaky test:
    - a one-sided permutation trend test checks if it fails more with less CPU or more latency,
      with Benjamini-Hochberg correction across every check
@@ -353,8 +354,14 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
   have by the end of the budget couldn't get under the final alpha even in that best case.
 - **Honest "stable".** Passing every one of n runs only rules out failure rates above roughly 3/n,
   so every report says what rate the run could have caught.
-- **Toxiproxy per trial, only when needed.** A shared proxy would let one trial's latency affect
-  another's. Trials with no added latency connect to the service directly, one container fewer.
+- **Toxiproxy per trial, and in every trial or none.** A shared proxy would let one trial's latency
+  affect another's. Trials with no added latency used to skip it and connect to the service
+  directly, one container fewer, but that made the proxy a second difference between levels. On
+  kombu, `test_sync_consumer_receives_after_brpop_health_retry` finds its own connection in
+  Redis's client list by address. Behind the proxy Redis sees Toxiproxy's address instead, so the
+  test failed in all 40 trials with latency and none without, and flakehunt called it a network
+  problem. Now a run with any latency puts the proxy in every trial, and a run without latency
+  skips it everywhere, so it still matches how the project's CI connects.
 - **Migrations.** Old db files upgrade on open (`PRAGMA user_version`) instead of breaking.
 
 ## Limitations
@@ -413,8 +420,8 @@ docker build --build-arg IPYKERNEL=https://github.com/<you>/ipykernel/archive/<c
 IMAGE=flakehunt-ipykernel-fixed ./benchmarks/ipykernel/run.sh
 ```
 
-kombu's Redis integration tests, with a real Redis per trial (a couple of hours per run, since
-every Redis command waits on the added latency):
+kombu's Redis integration tests, with a real Redis per trial (about an hour and a half per run,
+since every Redis command waits on the added latency):
 
 ```
 docker build -t flakehunt-kombu benchmarks/kombu

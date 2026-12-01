@@ -88,6 +88,9 @@ func runCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if service != nil {
+				service.Proxy = runner.UsesProxy(latencies)
+			}
 
 			dr, err := runner.NewDockerRunner(ctx, image, outDir, env, workers, timeout, testTO, service, toxiImage)
 			if err != nil {

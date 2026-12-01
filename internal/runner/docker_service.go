@@ -83,12 +83,12 @@ func (d *DockerRunner) startService(ctx context.Context, t Trial) (netName strin
 	}
 	containers = append(containers, svc.ID)
 
-	// with no latency there's nothing for toxiproxy to do, so tests talk to the
-	// service directly and the trial needs one less container. toxiproxy adds
-	// no delay of its own worth measuring, so it's the same condition
+	// toxiproxy goes in front of every trial in a run that adds latency, even
+	// the ones with none added, so the only difference between levels is the
+	// delay (see ServiceConfig)
 	addr := "service:" + strconv.Itoa(d.service.Port)
 	var proxyID string
-	if t.LatencyMS > 0 {
+	if d.service.Proxy || t.LatencyMS > 0 {
 		// publish the api port on a random localhost port so flakehunt can configure it
 		proxy, err := d.cli.ContainerCreate(ctx,
 			&container.Config{Image: d.toxiproxyImage, Labels: labels, ExposedPorts: nat.PortSet{toxiproxyPort: {}}},
@@ -132,8 +132,10 @@ func (d *DockerRunner) startService(ctx context.Context, t Trial) (netName strin
 		if err = tp.createProxy(ctx, "service", proxyListen, "service:"+strconv.Itoa(d.service.Port)); err != nil {
 			return "", nil, cleanup, err
 		}
-		if err = tp.addLatency(ctx, "service", t.LatencyMS, Jitter(t.LatencyMS)); err != nil {
-			return "", nil, cleanup, err
+		if t.LatencyMS > 0 {
+			if err = tp.addLatency(ctx, "service", t.LatencyMS, Jitter(t.LatencyMS)); err != nil {
+				return "", nil, cleanup, err
+			}
 		}
 	}
 

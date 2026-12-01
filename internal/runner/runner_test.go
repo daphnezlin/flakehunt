@@ -243,3 +243,22 @@ func TestServiceEnv(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+func TestUsesProxy(t *testing.T) {
+	// any latency level means every trial goes through the proxy, so the 0 level
+	// differs from the others only in the delay
+	cases := map[string]struct {
+		levels []int
+		want   bool
+	}{
+		"default levels": {[]int{0, 50, 150}, true},
+		"kombu's levels": {[]int{0, 10, 50}, true},
+		"no latency":     {[]int{0}, false},
+		"none given":     {nil, false},
+	}
+	for name, c := range cases {
+		if got := UsesProxy(c.levels); got != c.want {
+			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
+}
