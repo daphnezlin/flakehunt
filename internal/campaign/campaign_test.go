@@ -30,6 +30,7 @@ type fakeSuite struct {
 	noisy     bool    // add a test that fails 30% of the time for no particular reason
 	order2    bool    // add a second test that polluter breaks, right after order
 	rare      bool    // add a test that fails once, in one full-suite trial at half a cpu
+	skipper   bool    // add a test that skips itself, but fails first when polluter ran before it
 	rareDone  bool
 	salt      uint64 // makes each run of the same fake differ, for checks over many runs
 
@@ -45,6 +46,7 @@ var nodes = map[string]string{
 	"t.py::polluter": "m::polluter", "t.py::order": "m::order", "t.py::race": "m::race",
 	"t.py::api": "m::api", "t.py::ok": "m::ok", "t.py::hot": "m::hot",
 	"t.py::noisy": "m::noisy", "t.py::order2": "m::order2", "t.py::rare": "m::rare",
+	"t.py::skipper": "m::skipper",
 }
 
 func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult {
@@ -58,6 +60,15 @@ func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult 
 			for i, id := range order {
 				if id == "t.py::order" {
 					order = append(order[:i+1], append([]string{"t.py::order2"}, order[i+1:]...)...)
+					break
+				}
+			}
+		}
+		if f.skipper {
+			// right after order, so polluter is before it exactly when it's before order
+			for i, id := range order {
+				if id == "t.py::order" {
+					order = append(order[:i+1], append([]string{"t.py::skipper"}, order[i+1:]...)...)
 					break
 				}
 			}
@@ -99,12 +110,14 @@ func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult 
 	polluted := false
 	var out []runner.TestOutcome
 	for _, id := range order {
-		failed := false
+		failed, skip := false, false
 		switch id {
 		case "t.py::polluter":
 			polluted = true
 		case "t.py::order", "t.py::order2":
 			failed = polluted
+		case "t.py::skipper":
+			failed, skip = polluted, !polluted
 		case "t.py::race":
 			rate := f.raceRate[t.CPUs]
 			if len(t.Tests) == 1 {
@@ -125,7 +138,7 @@ func (f *fakeSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult 
 			}
 			f.mu.Unlock()
 		}
-		out = append(out, runner.TestOutcome{Name: nodes[id], NodeID: id, Failed: failed})
+		out = append(out, runner.TestOutcome{Name: nodes[id], NodeID: id, Failed: failed, Skip: skip})
 	}
 	return runner.TrialResult{Trial: t, Tests: out}
 }
@@ -210,6 +223,32 @@ func TestCampaignFocusesOnlyUnclearTests(t *testing.T) {
 		if l != 0 {
 			t.Fatalf("focus trial with %dms latency for a test with no network hint", l)
 		}
+	}
+}
+
+func TestCampaignCountsSkipsAsPasses(t *testing.T) {
+	// skipper skips itself unless polluter broke it first, so it never passes,
+	// it only skips or fails. It should come out as flaky with polluter as the
+	// cause, not as failing every run
+	suite := &fakeSuite{raceRate: map[float64]float64{0: 0.05, 1: 0.1, 0.5: 0.9}, skipper: true}
+	cfg := baseConfig()
+	db, runID := newRun(t, cfg)
+	res, err := New(cfg, db, runID, suite).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := res.Agg.Tests["m::skipper"]
+	if s == nil || s.Runs != cfg.DetectTrials || s.Skips == 0 || !s.Flaky() {
+		t.Fatalf("skipper stats: %+v", s)
+	}
+	got := labels(res)
+	c := got["m::skipper"]
+	if c.Label != "order-dependent" || c.Polluter == nil || c.Polluter.Polluter != "m::polluter" || c.Polluter.FailsAlone {
+		t.Errorf("skipper: %+v", c)
+	}
+	if c.Skips != s.Skips {
+		t.Errorf("cause should carry the skips for the report, got %d want %d", c.Skips, s.Skips)
 	}
 }
 

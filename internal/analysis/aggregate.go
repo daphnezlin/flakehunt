@@ -30,6 +30,7 @@ type TestStats struct {
 	StrataLatency map[string]map[float64]*Count
 	Failing       []runner.Trial // trials where it failed, for repro commands
 	Hangs         int            // failures that were the per-test timeout
+	Skips         int            // runs where it skipped, counted as passes
 
 	// every test's result from the first failing trial, in the order they ran.
 	// the polluter search needs to know what ran before it
@@ -45,9 +46,16 @@ type Aggregate struct {
 	Trials     int
 	InfraFails int
 	Timeouts   int
+
+	// trials where a test skipped before it ever passed or failed. A skip
+	// counts as a run that didn't fail, but a test that skips every run tells
+	// us nothing, so it only gets stats once it actually runs
+	skipped map[string][]runner.Trial
 }
 
-func NewAggregate() *Aggregate { return &Aggregate{Tests: map[string]*TestStats{}} }
+func NewAggregate() *Aggregate {
+	return &Aggregate{Tests: map[string]*TestStats{}, skipped: map[string][]runner.Trial{}}
+}
 
 func (a *Aggregate) Add(res runner.TrialResult) {
 	a.Trials++
@@ -60,27 +68,28 @@ func (a *Aggregate) Add(res runner.TrialResult) {
 		return
 	}
 	for _, o := range res.Tests {
-		if o.Skip {
-			continue
-		}
 		s := a.Tests[o.Name]
 		if s == nil {
+			if o.Skip {
+				a.skipped[o.Name] = append(a.skipped[o.Name], res.Trial)
+				continue
+			}
 			s = &TestStats{Name: o.Name, ByCPU: map[float64]*Count{}, ByLatency: map[float64]*Count{},
 				StrataCPU: map[string]map[float64]*Count{}, StrataLatency: map[string]map[float64]*Count{}}
 			a.Tests[o.Name] = s
-		}
-		counts := []*Count{
-			&s.Count,
-			countFor(s.ByCPU, res.Trial.CPUs),
-			countFor(s.ByLatency, float64(res.Trial.LatencyMS)),
-			countFor(stratum(s.StrataCPU, res.Trial.Probe), res.Trial.CPUs),
-			countFor(stratum(s.StrataLatency, res.Trial.Probe), float64(res.Trial.LatencyMS)),
-		}
-		for _, c := range counts {
-			c.Runs++
-			if o.Failed {
-				c.Failures++
+			// it skipped in earlier trials, which count as passes now that it ran
+			for _, t := range a.skipped[o.Name] {
+				s.count(t, false)
+				s.Skips++
 			}
+			delete(a.skipped, o.Name)
+		}
+		// A skip counts as a pass, the same as in CI. A test that skips itself
+		// can still fail before it gets there, e.g. in a fixture an earlier
+		// test broke. Dropping the skips would make it look like it always fails
+		s.count(res.Trial, o.Failed)
+		if o.Skip {
+			s.Skips++
 		}
 		if o.Failed {
 			if o.Hung {
@@ -90,6 +99,23 @@ func (a *Aggregate) Add(res runner.TrialResult) {
 			if s.FirstFailure == nil {
 				s.FirstFailure = res.Tests
 			}
+		}
+	}
+}
+
+// count adds one run of the test under the trial's conditions.
+func (s *TestStats) count(t runner.Trial, failed bool) {
+	counts := []*Count{
+		&s.Count,
+		countFor(s.ByCPU, t.CPUs),
+		countFor(s.ByLatency, float64(t.LatencyMS)),
+		countFor(stratum(s.StrataCPU, t.Probe), t.CPUs),
+		countFor(stratum(s.StrataLatency, t.Probe), float64(t.LatencyMS)),
+	}
+	for _, c := range counts {
+		c.Runs++
+		if failed {
+			c.Failures++
 		}
 	}
 }

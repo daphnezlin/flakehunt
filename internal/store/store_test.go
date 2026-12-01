@@ -150,6 +150,43 @@ func TestSharedReplay(t *testing.T) {
 	}
 }
 
+func TestSkipsCountAsPassesWhenLoaded(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runID, _ := store.CreateRun(RunInfo{StartedAt: time.Now(), Image: "zoo"})
+	trials := []runner.TrialResult{
+		{Trial: runner.Trial{ID: 1, Seed: 1}, Tests: []runner.TestOutcome{{Name: "v", Skip: true}, {Name: "never", Skip: true}}},
+		{Trial: runner.Trial{ID: 2, Seed: 2}, Tests: []runner.TestOutcome{{Name: "v", Failed: true}, {Name: "never", Skip: true}}},
+		// replays of the failing seed, one where it skipped
+		{Trial: runner.Trial{ID: 3, Seed: 2, ReplayFor: []string{"v"}}, Tests: []runner.TestOutcome{{Name: "v", Failed: true}}},
+		{Trial: runner.Trial{ID: 4, Seed: 2, ReplayFor: []string{"v"}}, Tests: []runner.TestOutcome{{Name: "v", Skip: true}}},
+	}
+	for _, tr := range trials {
+		if err := store.SaveTrial(runID, tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	agg, err := store.LoadAggregate(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := agg.Tests["v"]; s == nil || s.Runs != 2 || s.Failures != 1 || s.Skips != 1 {
+		t.Errorf("v: %+v", s)
+	}
+	if _, ok := agg.Tests["never"]; ok {
+		t.Error("a test that skipped every run shouldn't be counted")
+	}
+	replays, _ := store.LoadReplays(runID)
+	if c := replays["v"]; c == nil || c.Runs != 2 || c.Failures != 1 {
+		t.Errorf("replays: %+v", c)
+	}
+}
+
 func TestPolluterStorage(t *testing.T) {
 	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {

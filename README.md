@@ -116,7 +116,7 @@ for a third of the cost:
 [ipykernel](https://github.com/ipython/ipykernel), the kernel behind Jupyter, at a recent commit
 (setup in [`benchmarks/ipykernel`](benchmarks/ipykernel)). It isn't in IDoFT, so this was a search
 for new flaky tests, checked by hand. One suite run takes about 100s, so a flakehunt run takes
-about an hour.
+about 40 minutes.
 
 Three runs agreed on the main problem. `test_embed_kernel_func` failed in 52 to 60% of shuffled
 runs, and when it did, 15 to 18 other tests failed after it:
@@ -304,12 +304,20 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
   one right after is kept because pytest decides which fixtures to tear down based on the next
   test. The rest are deselected instead of left off the command line, so pytest still imports
   every test file and pytest-randomly shuffles them into the same order (checked on pytest 7
-  and 8).
+  and 8). On the same ipykernel commit, replays went from 85 to 28 and from 34 minutes to 7, and
+  the whole run from 72 minutes to 42. The results held up: same polluter, and every test that
+  failed more than 5% of the time in either run was flagged in both.
 - **Failing alone isn't always random data.** On ipykernel, `test_embed_kernel_func` failed on its
   own with its seed, so flakehunt called it random data. It actually fails on its own with any
   seed: it needs an asyncio event loop that some earlier test happens to create. Now a test that
   fails alone is also run alone with other seeds, as many as it takes to be convincing at its
   failure rate (the same rule as replays), and only counts as random data if one of them passes.
+- **Skips count as passes.** ipykernel's `test_pylab` skips itself when matplotlib isn't
+  installed, but its fixture runs first. In runs where `test_embed_kernel_func` broke the
+  in-process kernel, the fixture failed before the test got to its skip. flakehunt used to drop
+  skips, so the report said `test_pylab` failed 9 of 9 runs, when it really failed 9 of 60 and
+  skipped the rest. A skip now counts as a run that didn't fail, the same as in CI, so tests like
+  this get replays and a polluter search. Tests that skip every run are still left out.
 - **Don't focus on tests that can't show a trend.** The strongest trend a test with k failures can
   show is all of them at the harshest CPU limit, which the permutation test scores at about
   (1/3)^k. On ipykernel, 5 tests that failed once in 60 runs used 8 of the 10 focus batches
@@ -360,7 +368,7 @@ docker build -t flakehunt-webssh benchmarks/webssh
 ./flakehunt score --expected benchmarks/webssh/expected.json <run id>
 ```
 
-ipykernel (about an hour per run):
+ipykernel (about 40 minutes per run):
 
 ```
 docker build -t flakehunt-ipykernel benchmarks/ipykernel
