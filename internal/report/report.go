@@ -86,6 +86,9 @@ func fixFor(label string) string {
 	case "thread exception":
 		return "Find the thread named in the error and make whatever starts it stop it or wait for it (join) " +
 			"before its test ends. The test that started it is often one that ran just before this one."
+	case "unraisable exception":
+		return "Find the object named in the error and close it, or clean it up with a fixture or a with block, in " +
+			"the test that creates it. That's often a test that ran just before this one."
 	case "seed + timing":
 		return "Start with the seed-dependent part (rerun with the seed to see what breaks), then check for a " +
 			"timeout or race that slow conditions make worse."

@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand"
 	"sort"
+	"strings"
 )
 
 const (
@@ -31,8 +32,10 @@ type Cause struct {
 	Hangs     int // failures that hit the per-test timeout
 	Skips     int // runs where it skipped, counted as passes
 	Failures  int
-	// failures that were an exception in a background thread
+	// failures that were an exception in a background thread, or somewhere
+	// else outside the test like a __del__ method
 	ThreadExceptions int
+	Unraisables      int
 	BaseRate         float64 // how often it fails in full-suite trials, whatever the seed
 	Alpha            float64 // threshold the q-values were compared against
 	Label            string
@@ -167,7 +170,7 @@ func AnalyzeAt(agg *Aggregate, replays map[string]*Count, polluters map[string]P
 			continue
 		}
 		c := Cause{Test: s.Name, Alpha: alpha, Hangs: s.Hangs, Skips: s.Skips, Failures: s.Failures,
-			ThreadExceptions: s.ThreadExceptions, BaseRate: s.FullSuiteRate()}
+			ThreadExceptions: s.ThreadExceptions, Unraisables: s.Unraisables, BaseRate: s.FullSuiteRate()}
 		i := len(causes)
 		if p := TrendPValue(s.CPULevels(), CPUScores(s.CPULevels()), strata(s.StrataCPU), rng); !math.IsNaN(p) {
 			c.CPUTested, c.CPUp = true, p
@@ -229,6 +232,9 @@ func classify(c Cause) (label, detail string) {
 		// cpu or latency trend on top of that can only be chance: note it,
 		// but go with what the replays and polluter search showed
 		label, detail := classifySeed(*c.Polluter)
+		if c.allThread() && !c.Polluter.FailsAlone {
+			detail = threadOrderDetail(*c.Polluter)
+		}
 		if cpu || net {
 			detail += fmt.Sprintf(" (it also failed more with %s, likely chance since the seed alone reproduces every failure)",
 				trendName(cpu, net))
@@ -264,6 +270,14 @@ func classifyOther(c Cause, cpu, net, replayed bool) (label, detail string) {
 			detail += fmt.Sprintf(", and it happened more with %s", trendName(cpu, net))
 		}
 		return "thread exception", detail
+	case c.Unraisables > 0 && c.ThreadExceptions+c.Unraisables == c.Failures:
+		detail := "every failure was an exception pytest caught outside any test, like in a __del__ method or a " +
+			"callback after an object was cleaned up. It's blamed on whichever test is running at the time, so " +
+			"the object may have been left behind by an earlier test"
+		if cpu || net {
+			detail += fmt.Sprintf(", and it happened more with %s", trendName(cpu, net))
+		}
+		return "unraisable exception", detail
 	case cpu && net:
 		return "timing + network", "fails more with less cpu and with a slower network, likely a timeout that's too tight"
 	case net:
@@ -311,6 +325,30 @@ func classifySeed(p PolluterResult) (label, detail string) {
 	default:
 		return "order-dependent", "passes on its own but fails in the full run order"
 	}
+}
+
+// allThread is true when every failure was a background thread's exception.
+func (c Cause) allThread() bool { return c.ThreadExceptions > 0 && c.ThreadExceptions == c.Failures }
+
+// threadOrderDetail replaces classifySeed's detail when the order reproduces
+// the failure but every failure was a thread exception. "leaves state behind"
+// or "several earlier tests together" would send someone looking for the
+// wrong thing: an earlier test started a thread, and this test is just what
+// was running when it died. Which test that is depends on timing as well as
+// order, which is why the polluter search often can't narrow it to one test.
+func threadOrderDetail(p PolluterResult) string {
+	if p.Polluter != "" {
+		return "fails when it runs after " + p.Polluter + ", which leaves a background thread running that " +
+			"raises while this test runs"
+	}
+	detail := "fails in the full run order, but every failure was an exception in a background thread, so an " +
+		"earlier test started a thread that died while this one was running. That depends on timing too, so " +
+		"no smaller set of earlier tests reproduces it"
+	// keep anything else the search ran into, like a probe failing
+	if p.Note != "" && !strings.Contains(p.Note, "several earlier tests") {
+		detail += " (" + p.Note + ")"
+	}
+	return detail
 }
 
 // Hung is true when most of a test's failures were the per-test timeout.

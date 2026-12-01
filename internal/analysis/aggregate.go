@@ -33,6 +33,7 @@ type TestStats struct {
 	Skips         int            // runs where it skipped, counted as passes
 	// failures that were an exception in a background thread (see threadException)
 	ThreadExceptions int
+	Unraisables      int                    // failures from an unraisable exception (see unraisable)
 	errors           map[string]*ErrorGroup // keyed by errorKey
 
 	// every test's result from the first failing trial, in the order they ran.

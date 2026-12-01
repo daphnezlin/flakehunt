@@ -231,6 +231,53 @@ func TestThreadExceptionLabel(t *testing.T) {
 	}
 }
 
+func TestUnraisableLabel(t *testing.T) {
+	cases := []struct {
+		name  string
+		c     Cause
+		label string
+	}{
+		{"all unraisable", Cause{Failures: 2, Unraisables: 2, Replays: Count{Runs: 2}}, "unraisable exception"},
+		// both kinds are stray exceptions from outside the test
+		{"with threads", Cause{Failures: 3, Unraisables: 1, ThreadExceptions: 2, Replays: Count{Runs: 2}}, "unraisable exception"},
+		{"mixed with a real failure", Cause{Failures: 3, Unraisables: 2, Replays: Count{Runs: 2}}, "nondeterministic"},
+	}
+	for _, c := range cases {
+		if got, _ := classify(c.c); got != c.label {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.label)
+		}
+	}
+}
+
+func TestThreadExceptionOrderDetail(t *testing.T) {
+	// like test_embed_kernel_reentrant in ipykernel run 38: the full order
+	// failed every replay, the search couldn't narrow it to one test, and all
+	// 12 failures were test_embed_kernel_func's trigger_stop thread
+	base := Cause{Failures: 12, ThreadExceptions: 12, BaseRate: 0.2, Replays: Count{Runs: 5, Failures: 5}}
+	c := base
+	c.Polluter = &PolluterResult{Note: "fails only when several earlier tests run together"}
+	label, detail := classify(c)
+	if label != "order-dependent" || !strings.Contains(detail, "background thread") || strings.Contains(detail, "several earlier tests") {
+		t.Errorf("no polluter: %s: %s", label, detail)
+	}
+	c.Polluter = &PolluterResult{Polluter: "m::embed_kernel_func"}
+	if _, detail := classify(c); !strings.Contains(detail, "after m::embed_kernel_func, which leaves a background thread running") {
+		t.Errorf("polluter: %s", detail)
+	}
+	// other notes are kept
+	c.Polluter = &PolluterResult{Note: "probe run failed: boom"}
+	if _, detail := classify(c); !strings.Contains(detail, "(probe run failed: boom)") {
+		t.Errorf("note: %s", detail)
+	}
+	// some failures weren't the thread, so the usual wording
+	c = base
+	c.ThreadExceptions = 11
+	c.Polluter = &PolluterResult{Polluter: "m::x"}
+	if _, detail := classify(c); !strings.Contains(detail, "leaves state behind") {
+		t.Errorf("mixed: %s", detail)
+	}
+}
+
 func TestHangLabel(t *testing.T) {
 	agg := NewAggregate()
 	for i := 0; i < 40; i++ {
