@@ -83,6 +83,9 @@ func fixFor(label string) string {
 		return "Find what the test waits on without a timeout: a lock, a thread join, a queue or a network call. " +
 			"Locks taken in a different order by different threads are a classic deadlock. Add timeouts to the waits " +
 			"so a failure says what it was stuck on."
+	case "thread exception":
+		return "Find the thread named in the error and make whatever starts it stop it or wait for it (join) " +
+			"before its test ends. The test that started it is often one that ran just before this one."
 	case "seed + timing":
 		return "Start with the seed-dependent part (rerun with the seed to see what breaks), then check for a " +
 			"timeout or race that slow conditions make worse."
@@ -147,6 +150,11 @@ func Print(run store.RunInfo, agg *analysis.Aggregate, causes []analysis.Cause) 
 		fmt.Printf("  %s\n    %s: %s\n", c.Test, c.Label, c.Detail)
 		if ev := evidence(c); len(ev) > 0 {
 			fmt.Printf("    %s\n", strings.Join(ev, ", "))
+		}
+		if s := agg.Tests[c.Test]; s != nil {
+			if line := errorLine(s.Errors()); line != "" {
+				fmt.Printf("    %s\n", line)
+			}
 		}
 	}
 
@@ -224,6 +232,7 @@ func WriteMarkdown(w io.Writer, run store.RunInfo, agg *analysis.Aggregate, caus
 		}
 		fmt.Fprintf(&b, "Failed %d of %d runs (%.1f%%, 95%% CI %.1f-%.1f%%) on the same code.\n\n",
 			s.Failures, s.Runs, 100*s.Rate(), 100*low, 100*high)
+		writeErrors(&b, s.Errors())
 
 		r := reproFor(s, c, run)
 		b.WriteString("### Reproduce\n\n")
@@ -290,6 +299,52 @@ func WriteMarkdownFile(path string, run store.RunInfo, agg *analysis.Aggregate, 
 		return "", err
 	}
 	return path, f.Close()
+}
+
+// errorLine is the most common error for the terminal, "" if there are none
+// (runs from before messages were saved).
+func errorLine(errs []analysis.ErrorGroup) string {
+	if len(errs) == 0 {
+		return ""
+	}
+	total := 0
+	for _, e := range errs {
+		total += e.Count
+	}
+	line := fmt.Sprintf("error: %s (%d of %d failures)", shorten(errs[0].Example, 120), errs[0].Count, total)
+	switch n := len(errs) - 1; n {
+	case 0:
+	case 1:
+		line += ", plus 1 other error in the markdown report"
+	default:
+		line += fmt.Sprintf(", plus %d other errors in the markdown report", n)
+	}
+	return line
+}
+
+// writeErrors is the markdown table of how a test failed.
+func writeErrors(b *strings.Builder, errs []analysis.ErrorGroup) {
+	if len(errs) == 0 {
+		return
+	}
+	b.WriteString("### Errors\n\n")
+	if len(errs) > 1 {
+		fmt.Fprintf(b, "It failed in %d different ways, which can mean more than one problem.\n\n", len(errs))
+	}
+	b.WriteString("| Failures | Error |\n|---|---|\n")
+	for _, e := range errs {
+		// a backtick would end the code span early and a pipe would end the cell
+		msg := strings.NewReplacer("`", "'", "|", "\\|").Replace(e.Example)
+		fmt.Fprintf(b, "| %d | `%s` |\n", e.Count, msg)
+	}
+	b.WriteString("\n")
+}
+
+func shorten(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "..."
+	}
+	return s
 }
 
 func evidence(c analysis.Cause) []string {

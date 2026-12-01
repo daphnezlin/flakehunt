@@ -120,3 +120,47 @@ func TestDetectionPower(t *testing.T) {
 		t.Errorf("round trip gave %v", p)
 	}
 }
+
+func TestAggregateGroupsErrors(t *testing.T) {
+	agg := NewAggregate()
+	msgs := []string{
+		"pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-65 (trigger_stop)",
+		"OSError: Couldn't find profile 'default'",
+		"pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-71 (trigger_stop)",
+		"", // a run from before messages were saved
+		"pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-80 (trigger_stop)",
+	}
+	for i, m := range msgs {
+		agg.Add(runner.TrialResult{Trial: runner.Trial{ID: i}, Tests: []runner.TestOutcome{{Name: "x", Failed: true, Message: m}}})
+	}
+	agg.Add(runner.TrialResult{Trial: runner.Trial{ID: 9}, Tests: []runner.TestOutcome{{Name: "x"}}})
+
+	s := agg.Tests["x"]
+	errs := s.Errors()
+	// thread numbers differ but it's the same error
+	if len(errs) != 2 || errs[0].Count != 3 || errs[0].Example != msgs[0] || errs[1].Count != 1 {
+		t.Fatalf("errors: %+v", errs)
+	}
+	if s.ThreadExceptions != 3 || s.Failures != 5 {
+		t.Errorf("thread exceptions %d of %d failures", s.ThreadExceptions, s.Failures)
+	}
+	if errs := (&TestStats{}).Errors(); len(errs) != 0 {
+		t.Errorf("no messages should mean no errors, got %+v", errs)
+	}
+}
+
+func TestErrorKey(t *testing.T) {
+	same := [][2]string{
+		{"object at 0x7f3a2c1b", "object at 0x10ff00"},
+		{"Failed: Timeout (>60.0s) from pytest-timeout.", "Failed: Timeout (>2.0s) from pytest-timeout."},
+		{"No such file: /tmp/tmpk3j_9x2a/kernel.json", "No such file: /tmp/tmpzz81qq0p/kernel.json"},
+	}
+	for _, p := range same {
+		if errorKey(p[0]) != errorKey(p[1]) {
+			t.Errorf("%q and %q should group together", p[0], p[1])
+		}
+	}
+	if errorKey("KeyError: 'a'") == errorKey("ValueError: 'a'") {
+		t.Error("different exceptions shouldn't group")
+	}
+}

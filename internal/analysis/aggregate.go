@@ -31,6 +31,9 @@ type TestStats struct {
 	Failing       []runner.Trial // trials where it failed, for repro commands
 	Hangs         int            // failures that were the per-test timeout
 	Skips         int            // runs where it skipped, counted as passes
+	// failures that were an exception in a background thread (see threadException)
+	ThreadExceptions int
+	errors           map[string]*ErrorGroup // keyed by errorKey
 
 	// every test's result from the first failing trial, in the order they ran.
 	// the polluter search needs to know what ran before it
@@ -95,6 +98,7 @@ func (a *Aggregate) Add(res runner.TrialResult) {
 			if o.Hung {
 				s.Hangs++
 			}
+			s.addError(o.Message)
 			s.Failing = append(s.Failing, res.Trial)
 			if s.FirstFailure == nil {
 				s.FirstFailure = res.Tests

@@ -36,7 +36,7 @@ func CauseMatches(got, want string) bool {
 		return got == want
 	}
 	switch got {
-	case "timing", "network", "timing + network", "hang", "nondeterministic", "random data":
+	case "timing", "network", "timing + network", "hang", "thread exception", "nondeterministic", "random data":
 		return true
 	}
 	return false

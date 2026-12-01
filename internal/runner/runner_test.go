@@ -185,6 +185,39 @@ func TestPytestArgsTimeout(t *testing.T) {
 	}
 }
 
+func TestParseJUnitMessages(t *testing.T) {
+	// messages copied from a real pytest 9 junit file
+	xml := `<testsuites><testsuite>
+  <testcase classname="t" name="ok" file="t.py"/>
+  <testcase classname="t" name="unlucky" file="t.py"><failure message="pytest.PytestUnhandledThreadExceptionWarning: Exception in thread trigger_stop&#10;Enable tracemalloc to get traceback where the object was allocated.">...</failure></testcase>
+  <testcase classname="t" name="setup" file="t.py"><error message="failed on setup with &quot;file /tmp/t.py, line 12&#10;  def test_setup(missing_fixture):&#10;E       fixture 'missing_fixture' not found&#10;&gt;       available fixtures: capfd">...</error></testcase>
+  <testcase classname="t" name="both" file="t.py"><failure message="AssertionError: assert 1 == 2"/><error message="failed on teardown with &quot;ValueError: x&quot;"/></testcase>
+  <testcase classname="t" name="skipped" file="t.py"><skipped message="no matplotlib"/></testcase>
+</testsuite></testsuites>`
+	got, err := ParseJUnit(strings.NewReader(xml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"",
+		"pytest.PytestUnhandledThreadExceptionWarning: Exception in thread trigger_stop",
+		"fixture 'missing_fixture' not found",
+		"AssertionError: assert 1 == 2", // the failure says more than the teardown error
+		"",
+	}
+	for i, w := range want {
+		if got[i].Message != w {
+			t.Errorf("%s: got %q, want %q", got[i].Name, got[i].Message, w)
+		}
+	}
+
+	long := `<testsuite><testcase classname="t" name="long"><failure message="` + strings.Repeat("x", 1000) + `"/></testcase></testsuite>`
+	got, _ = ParseJUnit(strings.NewReader(long))
+	if n := len(got[0].Message); n != maxMessage+3 {
+		t.Errorf("long message should be cut to %d plus ..., got %d", maxMessage, n)
+	}
+}
+
 func TestParseJUnitHang(t *testing.T) {
 	xml := `<testsuites><testsuite>
   <testcase classname="tests.test_deadlock" name="test_transfer" file="tests/test_deadlock.py">

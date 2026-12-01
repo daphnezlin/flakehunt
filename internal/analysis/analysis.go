@@ -31,10 +31,12 @@ type Cause struct {
 	Hangs     int // failures that hit the per-test timeout
 	Skips     int // runs where it skipped, counted as passes
 	Failures  int
-	BaseRate  float64 // how often it fails in full-suite trials, whatever the seed
-	Alpha     float64 // threshold the q-values were compared against
-	Label     string
-	Detail    string
+	// failures that were an exception in a background thread
+	ThreadExceptions int
+	BaseRate         float64 // how often it fails in full-suite trials, whatever the seed
+	Alpha            float64 // threshold the q-values were compared against
+	Label            string
+	Detail           string
 }
 
 // TrendPValue checks if failures go up as conditions get worse (less cpu, more
@@ -164,7 +166,8 @@ func AnalyzeAt(agg *Aggregate, replays map[string]*Count, polluters map[string]P
 		if !s.Flaky() {
 			continue
 		}
-		c := Cause{Test: s.Name, Alpha: alpha, Hangs: s.Hangs, Skips: s.Skips, Failures: s.Failures, BaseRate: s.FullSuiteRate()}
+		c := Cause{Test: s.Name, Alpha: alpha, Hangs: s.Hangs, Skips: s.Skips, Failures: s.Failures,
+			ThreadExceptions: s.ThreadExceptions, BaseRate: s.FullSuiteRate()}
 		i := len(causes)
 		if p := TrendPValue(s.CPULevels(), CPUScores(s.CPULevels()), strata(s.StrataCPU), rng); !math.IsNaN(p) {
 			c.CPUTested, c.CPUp = true, p
@@ -251,6 +254,16 @@ func classifyOther(c Cause, cpu, net, replayed bool) (label, detail string) {
 			detail += fmt.Sprintf(", and happened more with %s", trendName(cpu, net))
 		}
 		return "hang", detail
+	case c.ThreadExceptions > 0 && c.ThreadExceptions == c.Failures:
+		// like a hang, the error itself says what happened, which beats a trend.
+		// it's also why the seed doesn't explain it: which test the exception
+		// lands on depends on when the thread dies
+		detail := "every failure was an exception in a background thread. pytest blames that on whichever test " +
+			"is running when the thread dies, so the thread may have been left running by an earlier test"
+		if cpu || net {
+			detail += fmt.Sprintf(", and it happened more with %s", trendName(cpu, net))
+		}
+		return "thread exception", detail
 	case cpu && net:
 		return "timing + network", "fails more with less cpu and with a slower network, likely a timeout that's too tight"
 	case net:
