@@ -181,3 +181,25 @@ func TestAggregateCountsUnraisables(t *testing.T) {
 		t.Errorf("unraisables %d, thread exceptions %d", s.Unraisables, s.ThreadExceptions)
 	}
 }
+
+// on a cluster, cpu levels are only compared between trials on the same node
+func TestNodeStrata(t *testing.T) {
+	agg := NewAggregate()
+	add := func(id int, node string, cpus float64, failed bool) {
+		agg.Add(runner.TrialResult{Trial: runner.Trial{ID: id, CPUs: cpus}, Node: node,
+			Tests: []runner.TestOutcome{{Name: "x", Failed: failed}}})
+	}
+	add(1, "node-a", 0.5, true)
+	add(2, "node-b", 0.5, false)
+	add(3, "node-a", 1, false)
+	add(4, "", 1, false) // docker
+	s := agg.Tests["x"]
+	if len(s.StrataCPU) != 3 || s.StrataCPU["@node-a"][0.5].Failures != 1 || s.StrataCPU["@node-a"][1].Runs != 1 ||
+		s.StrataCPU["@node-b"][0.5].Runs != 1 || s.StrataCPU[""][1].Runs != 1 {
+		t.Errorf("strata %v", s.StrataCPU)
+	}
+	// the overall counts don't change
+	if s.ByCPU[0.5].Runs != 2 || s.Runs != 4 {
+		t.Errorf("by cpu %v", s.ByCPU)
+	}
+}

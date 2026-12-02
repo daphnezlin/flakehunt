@@ -79,6 +79,19 @@ type Stats struct {
 	// Detection is one big batch of independent trials, while the polluter
 	// search runs one probe at a time, so extra workers only help some stages
 	DetectTime, ReplayTime, ProbeTime, FocusTime time.Duration
+
+	Retried int           // trials that needed more than one try (see runner.WithRetries)
+	Timing  runner.Timing // added up over every trial, see AvgTiming
+}
+
+// AvgTiming is where an average trial's time went.
+func (s Stats) AvgTiming() runner.Timing {
+	n := time.Duration(s.Trials())
+	if n == 0 {
+		return runner.Timing{}
+	}
+	t := s.Timing
+	return runner.Timing{Wait: t.Wait / n, Startup: t.Startup / n, Tests: t.Tests / n, Total: t.Total / n}
 }
 
 func (s Stats) Trials() int { return s.Detect + s.Replay + s.Probe + s.Focus }
@@ -110,7 +123,9 @@ type Campaign struct {
 	runID  int64
 	rn     runner.Runner
 	lastID int // highest trial id used so far
-	res    Result
+
+	ran, broken int // trials that ran, and that failed to before any did (see checkBroken)
+	res         Result
 	// guards lastID and res while polluter searches run in parallel. Every
 	// other stage records results from one goroutine
 	mu  sync.Mutex
@@ -183,9 +198,22 @@ func (c *Campaign) runBatch(ctx context.Context, trials []runner.Trial, st stage
 	if len(trials) == 0 {
 		return nil
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := runner.RunAll(ctx, c.rn, trials, c.cfg.Workers)
 	done := 0
-	for res := range runner.RunAll(ctx, c.rn, trials, c.cfg.Workers) {
+	for res := range results {
 		if err := c.record(res, st); err != nil {
+			cancel()
+			for range results { // let the workers stop
+			}
+			return err
+		}
+		if err := c.checkBroken(res); err != nil {
+			fmt.Fprintln(c.cfg.Log)
+			cancel()
+			for range results {
+			}
 			return err
 		}
 		done++
@@ -198,12 +226,41 @@ func (c *Campaign) runBatch(ctx context.Context, trials []runner.Trial, st stage
 	return nil
 }
 
+// checkBroken stops a run whose first trials all failed for infrastructure
+// reasons, like an image the cluster can't pull. Without it, every trial
+// fails the same way and the run ends with "no flaky tests found", which
+// looks like a result. Once any trial has run, later errors are just
+// counted, since a few lost trials on a busy cluster are normal.
+func (c *Campaign) checkBroken(res runner.TrialResult) error {
+	switch {
+	case res.Err == nil:
+		c.ran++
+	case c.ran == 0:
+		c.broken++
+		if c.broken >= max(brokenAfter, c.cfg.Workers) {
+			return fmt.Errorf("the first %d trials couldn't run, stopping: %w", c.broken, res.Err)
+		}
+	}
+	return nil
+}
+
+// brokenAfter is the fewest failed trials before giving up on a run. Running
+// more workers raises it, since that many trials start at once.
+const brokenAfter = 5
+
 func (c *Campaign) record(res runner.TrialResult, st stage) error {
 	if err := c.db.SaveTrial(c.runID, res); err != nil {
 		return fmt.Errorf("save trial %d: %w", res.Trial.ID, err)
 	}
 	s := &c.res.Stats
 	s.TestExecutions += len(res.Tests)
+	if res.Attempts > 1 {
+		s.Retried++
+	}
+	s.Timing.Wait += res.Timing.Wait
+	s.Timing.Startup += res.Timing.Startup
+	s.Timing.Tests += res.Timing.Tests
+	s.Timing.Total += res.Timing.Total
 	switch st {
 	case detect:
 		s.Detect++

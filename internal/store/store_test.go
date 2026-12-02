@@ -26,7 +26,7 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 
 	trials := []runner.TrialResult{
-		{Trial: runner.Trial{ID: 1, Seed: 100}, Tests: []runner.TestOutcome{{Name: "m::flaky", Failed: true,
+		{Trial: runner.Trial{ID: 1, Seed: 100}, Node: "node-a", Attempts: 2, Tests: []runner.TestOutcome{{Name: "m::flaky", Failed: true,
 			Message: "pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-1 (stop)", Traceback: "the whole thing",
 			ThreadFunc: "stop", ThreadOrigin: "t.py:3", ThreadOwner: "m::leaker"}, {Name: "m::ok"}, {Name: "m::skipped", Skip: true}}},
 		{Trial: runner.Trial{ID: 2, Seed: 200}, Tests: []runner.TestOutcome{{Name: "m::flaky"}, {Name: "m::ok"}}},
@@ -54,6 +54,11 @@ func TestStoreRoundTrip(t *testing.T) {
 	flaky := loaded.Tests["m::flaky"]
 	if flaky == nil || flaky.Runs != 2 || flaky.Failures != 1 || flaky.Failing[0].Seed != 100 {
 		t.Errorf("flaky stats: got %+v", flaky)
+	}
+	// the node has to survive a reload, or a saved report's cpu trend test
+	// would group trials differently from the live run
+	if len(flaky.StrataCPU) != 2 {
+		t.Errorf("strata %v", flaky.StrataCPU)
 	}
 	if owner, where := flaky.ThreadSource(); owner != "m::leaker" || where != "stop at t.py:3" {
 		t.Errorf("thread source: %q %q", owner, where)

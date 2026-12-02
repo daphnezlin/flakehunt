@@ -23,9 +23,10 @@ type TestStats struct {
 	ByCPU     map[float64]*Count
 	ByLatency map[float64]*Count // keyed by latency ms
 
-	// the same counts split by kind of trial: "" for full-suite trials,
-	// "focus" for trials of just a few tests. the trend test compares
-	// conditions within each kind
+	// the same counts split by kind of trial ("" for full-suite trials,
+	// "focus" for trials of just a few tests) and, on kubernetes, by the node
+	// it ran on (see strataKey). The trend test compares conditions within
+	// each of these, never across them
 	StrataCPU     map[string]map[float64]*Count
 	StrataLatency map[string]map[float64]*Count
 	Failing       []runner.Trial // trials where it failed, for repro commands
@@ -57,11 +58,11 @@ type Aggregate struct {
 	// trials where a test skipped before it ever passed or failed. A skip
 	// counts as a run that didn't fail, but a test that skips every run tells
 	// us nothing, so it only gets stats once it actually runs
-	skipped map[string][]runner.Trial
+	skipped map[string][]runner.TrialResult
 }
 
 func NewAggregate() *Aggregate {
-	return &Aggregate{Tests: map[string]*TestStats{}, skipped: map[string][]runner.Trial{}}
+	return &Aggregate{Tests: map[string]*TestStats{}, skipped: map[string][]runner.TrialResult{}}
 }
 
 func (a *Aggregate) Add(res runner.TrialResult) {
@@ -78,15 +79,15 @@ func (a *Aggregate) Add(res runner.TrialResult) {
 		s := a.Tests[o.Name]
 		if s == nil {
 			if o.Skip {
-				a.skipped[o.Name] = append(a.skipped[o.Name], res.Trial)
+				a.skipped[o.Name] = append(a.skipped[o.Name], runner.TrialResult{Trial: res.Trial, Node: res.Node})
 				continue
 			}
 			s = &TestStats{Name: o.Name, ByCPU: map[float64]*Count{}, ByLatency: map[float64]*Count{},
 				StrataCPU: map[string]map[float64]*Count{}, StrataLatency: map[string]map[float64]*Count{}}
 			a.Tests[o.Name] = s
 			// it skipped in earlier trials, which count as passes now that it ran
-			for _, t := range a.skipped[o.Name] {
-				s.count(t, false)
+			for _, r := range a.skipped[o.Name] {
+				s.count(r, false)
 				s.Skips++
 			}
 			delete(a.skipped, o.Name)
@@ -94,7 +95,7 @@ func (a *Aggregate) Add(res runner.TrialResult) {
 		// A skip counts as a pass, the same as in CI. A test that skips itself
 		// can still fail before it gets there, e.g. in a fixture an earlier
 		// test broke. Dropping the skips would make it look like it always fails
-		s.count(res.Trial, o.Failed)
+		s.count(res, o.Failed)
 		if o.Skip {
 			s.Skips++
 		}
@@ -112,13 +113,15 @@ func (a *Aggregate) Add(res runner.TrialResult) {
 }
 
 // count adds one run of the test under the trial's conditions.
-func (s *TestStats) count(t runner.Trial, failed bool) {
+func (s *TestStats) count(res runner.TrialResult, failed bool) {
+	t := res.Trial
+	key := strataKey(res)
 	counts := []*Count{
 		&s.Count,
 		countFor(s.ByCPU, t.CPUs),
 		countFor(s.ByLatency, float64(t.LatencyMS)),
-		countFor(stratum(s.StrataCPU, t.Probe), t.CPUs),
-		countFor(stratum(s.StrataLatency, t.Probe), float64(t.LatencyMS)),
+		countFor(stratum(s.StrataCPU, key), t.CPUs),
+		countFor(stratum(s.StrataLatency, key), float64(t.LatencyMS)),
 	}
 	for _, c := range counts {
 		c.Runs++
@@ -175,6 +178,21 @@ func countFor(m map[float64]*Count, level float64) *Count {
 		m[level] = c
 	}
 	return c
+}
+
+// strataKey is which group a trial's run of a test is compared within.
+//
+// On a cluster, nodes can differ: a 0.5 cpu limit on a fast machine isn't the
+// same as on a slow one, and some nodes are busier than others. If the 0.5 cpu
+// trials happened to land on a slower node more often, a test that's slow
+// there could look like it fails more at 0.5 cpu when it's really the node.
+// Comparing cpu levels only between trials on the same node rules that out.
+// With docker there's one machine, so this is just the kind of trial.
+func strataKey(res runner.TrialResult) string {
+	if res.Node == "" {
+		return res.Trial.Probe
+	}
+	return res.Trial.Probe + "@" + res.Node
 }
 
 func stratum(m map[string]map[float64]*Count, name string) map[float64]*Count {

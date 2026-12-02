@@ -119,6 +119,16 @@ var migrations = []string{
 	ALTER TABLE results ADD COLUMN thread_origin TEXT NOT NULL DEFAULT '';
 	ALTER TABLE results ADD COLUMN thread_owner TEXT NOT NULL DEFAULT '';
 	`,
+	// 13: where and how a trial ran: the kubernetes node, how many tries it
+	// took, and where its time went in milliseconds (0 when not known)
+	`
+	ALTER TABLE trials ADD COLUMN node TEXT NOT NULL DEFAULT '';
+	ALTER TABLE trials ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1;
+	ALTER TABLE trials ADD COLUMN wait_ms INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE trials ADD COLUMN startup_ms INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE trials ADD COLUMN tests_ms INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE trials ADD COLUMN total_ms INTEGER NOT NULL DEFAULT 0;
+	`,
 }
 
 type Store struct {
@@ -270,10 +280,12 @@ func (s *Store) SaveTrial(runID int64, res runner.TrialResult) error {
 		replayFor = res.Trial.ReplayFor[0]
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO trials (run_id, trial_id, seed, cpus, latency_ms, cpuset, replay_for, probe, status, error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO trials (run_id, trial_id, seed, cpus, latency_ms, cpuset, replay_for, probe, status, error,
+		node, attempts, wait_ms, startup_ms, tests_ms, total_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		runID, res.Trial.ID, res.Trial.Seed, res.Trial.CPUs, res.Trial.LatencyMS, res.CPUSet,
-		replayFor, res.Trial.Probe, status, errMsg,
+		replayFor, res.Trial.Probe, status, errMsg, res.Node, max(res.Attempts, 1),
+		res.Timing.Wait.Milliseconds(), res.Timing.Startup.Milliseconds(), res.Timing.Tests.Milliseconds(),
+		res.Timing.Total.Milliseconds(),
 	); err != nil {
 		return err
 	}
@@ -367,7 +379,8 @@ func (s *Store) LoadAggregate(runID int64) (*analysis.Aggregate, error) {
 	trials := map[int]*runner.TrialResult{}
 	var order []int
 
-	rows, err := s.db.Query(`SELECT trial_id, seed, cpus, latency_ms, cpuset, probe, status, error FROM trials WHERE run_id = ? AND replay_for = '' ORDER BY trial_id`, runID)
+	rows, err := s.db.Query(`SELECT trial_id, seed, cpus, latency_ms, cpuset, probe, status, error, node, attempts
+		FROM trials WHERE run_id = ? AND replay_for = '' ORDER BY trial_id`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -376,13 +389,16 @@ func (s *Store) LoadAggregate(runID int64) (*analysis.Aggregate, error) {
 		var seed int64
 		var cpus float64
 		var latency int
-		var cpuset, probe, status string
+		var cpuset, probe, status, node string
+		var attempts int
 		var errMsg sql.NullString
-		if err := rows.Scan(&id, &seed, &cpus, &latency, &cpuset, &probe, &status, &errMsg); err != nil {
+		if err := rows.Scan(&id, &seed, &cpus, &latency, &cpuset, &probe, &status, &errMsg, &node, &attempts); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		tr := &runner.TrialResult{Trial: runner.Trial{ID: id, Seed: seed, CPUs: cpus, LatencyMS: latency, Probe: probe}, CPUSet: cpuset}
+		// the node matters for the cpu trend test (see analysis.strataKey)
+		tr := &runner.TrialResult{Trial: runner.Trial{ID: id, Seed: seed, CPUs: cpus, LatencyMS: latency, Probe: probe},
+			CPUSet: cpuset, Node: node, Attempts: attempts}
 		switch status {
 		case "timeout":
 			tr.TimedOut = true

@@ -1,6 +1,9 @@
 package runner
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Trial is one run of the suite.
 type Trial struct {
@@ -25,6 +28,8 @@ type TrialResult struct {
 	Trial    Trial
 	CPUSet   string // cores the trial was pinned to, "" if not pinned
 	Node     string // kubernetes node the trial ran on, "" with docker
+	Attempts int    // runs it took, more than 1 after infrastructure errors (see WithRetries)
+	Timing   Timing
 	Tests    []TestOutcome
 	TimedOut bool
 	Err      error // infra problem, not a test failure
@@ -34,4 +39,13 @@ type TrialResult struct {
 // pod (KubeRunner).
 type Runner interface {
 	Run(ctx context.Context, t Trial) TrialResult
+}
+
+// Timing is where a trial's time went. Wait and Startup are only known on
+// kubernetes, where they're the overhead a pod adds on top of the tests.
+type Timing struct {
+	Wait    time.Duration // waiting for a node with room for it
+	Startup time.Duration // from landing on a node to the tests starting: sidecars, health checks
+	Tests   time.Duration // the test container itself
+	Total   time.Duration // the whole trial, as flakehunt saw it
 }

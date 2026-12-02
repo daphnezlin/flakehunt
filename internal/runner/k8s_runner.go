@@ -96,6 +96,16 @@ echo "` + junitEnd + `"
 tail -n 20 /tmp/flakehunt-pytest.txt`
 
 func NewKubeRunner(cfg KubeConfig) (*KubeRunner, error) {
+	cs, ns, err := kubeClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Namespace = ns
+	return newKubeRunner(cs, cfg)
+}
+
+// kubeClient connects to the cluster the same way kubectl would.
+func kubeClient(cfg KubeConfig) (kubernetes.Interface, string, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if cfg.Kubeconfig != "" {
 		rules.ExplicitPath = cfg.Kubeconfig
@@ -103,21 +113,22 @@ func NewKubeRunner(cfg KubeConfig) (*KubeRunner, error) {
 	kc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: cfg.Context})
 	rc, err := kc.ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("load kubeconfig: %w", err)
+		return nil, "", fmt.Errorf("load kubeconfig: %w", err)
 	}
 	// the defaults (5 requests a second) are for one kubectl, not dozens of
 	// workers each checking on their pod
 	rc.QPS, rc.Burst = 50, 100
 	cs, err := kubernetes.NewForConfig(rc)
 	if err != nil {
-		return nil, fmt.Errorf("connect to kubernetes: %w", err)
+		return nil, "", fmt.Errorf("connect to kubernetes: %w", err)
 	}
-	if cfg.Namespace == "" {
-		if cfg.Namespace, _, err = kc.Namespace(); err != nil {
-			return nil, err
+	ns := cfg.Namespace
+	if ns == "" {
+		if ns, _, err = kc.Namespace(); err != nil {
+			return nil, "", err
 		}
 	}
-	return newKubeRunner(cs, cfg)
+	return cs, ns, nil
 }
 
 func newKubeRunner(cs kubernetes.Interface, cfg KubeConfig) (*KubeRunner, error) {
@@ -153,8 +164,12 @@ func newKubeRunner(cs kubernetes.Interface, cfg KubeConfig) (*KubeRunner, error)
 }
 
 func (r *KubeRunner) Run(ctx context.Context, t Trial) TrialResult {
+	start := time.Now()
 	res := TrialResult{Trial: t}
-	pod := r.pod(fmt.Sprintf("flakehunt-%s-%d", r.run, t.ID),
+	defer func() { res.Timing.Total = time.Since(start) }()
+	// the count on the end keeps names unique when a trial is retried: the
+	// old pod can still be shutting down
+	pod := r.pod(fmt.Sprintf("flakehunt-%s-%d-%d", r.run, t.ID, r.pods.Add(1)),
 		append([]string{"sh", "-c", podScript, "sh"}, PytestArgs(t, podJUnit, r.testTimeout)...))
 	pod.Labels[podTrial] = fmt.Sprint(t.ID)
 	pod.Spec.Containers[0].Resources = cpuLimits(t.CPUs, r.cpuRequest)
@@ -162,7 +177,7 @@ func (r *KubeRunner) Run(ctx context.Context, t Trial) TrialResult {
 		r.addService(pod, t)
 	}
 	out, err := r.runPod(ctx, pod)
-	res.Node = out.node
+	res.Node, res.Timing = out.node, out.timing
 	switch {
 	case out.timedOut:
 		res.TimedOut = true
@@ -207,6 +222,7 @@ type podResult struct {
 	logs     []byte
 	node     string
 	timedOut bool
+	timing   Timing
 }
 
 // pod is the spec for a pod running cmd in the project's image. Callers add
@@ -258,6 +274,9 @@ func (r *KubeRunner) runPod(ctx context.Context, pod *corev1.Pod) (podResult, er
 			return out, fmt.Errorf("check on pod: %w", err)
 		}
 		out.node = p.Spec.NodeName
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			out.timing = podTiming(p)
+		}
 		switch p.Status.Phase {
 		case corev1.PodSucceeded:
 			out.logs, err = r.logs(ctx, name)
@@ -318,13 +337,44 @@ func stuckPending(p *corev1.Pod) error {
 		switch w.Reason {
 		case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError",
 			"CreateContainerError":
-			return fmt.Errorf("pod can't start (%s in %s): %s", w.Reason, c.Name, w.Message)
+			// retrying won't fix these, see errCantStart
+			return fmt.Errorf("pod %w (%s in %s): %s", errCantStart, w.Reason, c.Name, w.Message)
 		case "CrashLoopBackOff":
 			// a sidecar that keeps exiting: the service is broken, not the tests
 			return fmt.Errorf("%s keeps crashing: %s", c.Name, w.Message)
 		}
 	}
 	return nil
+}
+
+// podTiming splits a finished pod's time into waiting for a node, starting
+// up (sidecars and their health checks included) and running the tests, from
+// the timestamps kubernetes records. They're only to the second, so for a
+// single trial these are rough; averaged over a run they show the overhead.
+func podTiming(p *corev1.Pod) Timing {
+	var t Timing
+	created := p.CreationTimestamp.Time
+	var scheduled, started, finished time.Time
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionTrue {
+			scheduled = c.LastTransitionTime.Time
+		}
+	}
+	for _, c := range p.Status.ContainerStatuses {
+		if c.Name == testsContainer && c.State.Terminated != nil {
+			started, finished = c.State.Terminated.StartedAt.Time, c.State.Terminated.FinishedAt.Time
+		}
+	}
+	between := func(a, b time.Time) time.Duration {
+		if a.IsZero() || b.IsZero() || b.Before(a) {
+			return 0
+		}
+		return b.Sub(a)
+	}
+	t.Wait = between(created, scheduled)
+	t.Startup = between(scheduled, started)
+	t.Tests = between(started, finished)
+	return t
 }
 
 // splitLogs pulls the junit file out of a trial pod's logs (see podScript).
@@ -365,11 +415,26 @@ func (r *KubeRunner) lookupOwners(ctx context.Context, locs []string) (map[strin
 	return found, json.NewDecoder(io.LimitReader(bytes.NewReader(out.logs), 1<<20)).Decode(&found)
 }
 
+// CleanupAll deletes every flakehunt pod in the namespace, from any run, for
+// when flakehunt was killed and couldn't clean up after itself. Don't run it
+// while another flakehunt is using the same namespace.
+func CleanupAll(ctx context.Context, cfg KubeConfig) (int, error) {
+	cs, ns, err := kubeClient(cfg)
+	if err != nil {
+		return 0, err
+	}
+	return deletePods(ctx, cs, ns, podLabel+"=1")
+}
+
 // Cleanup deletes every pod this runner started that's still around, for
 // when a run is interrupted, and says how many there were.
 func (r *KubeRunner) Cleanup(ctx context.Context) (int, error) {
-	pods := r.cs.CoreV1().Pods(r.ns)
-	list, err := pods.List(ctx, metav1.ListOptions{LabelSelector: podRun + "=" + r.run})
+	return deletePods(ctx, r.cs, r.ns, podRun+"="+r.run)
+}
+
+func deletePods(ctx context.Context, cs kubernetes.Interface, ns, selector string) (int, error) {
+	pods := cs.CoreV1().Pods(ns)
+	list, err := pods.List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		return 0, err
 	}

@@ -32,7 +32,7 @@ func main() {
 		Version: version,
 	}
 	root.PersistentFlags().StringVar(&dbPath, "db", "flakehunt.db", "SQLite file where runs are saved")
-	root.AddCommand(runCmd(), runsCmd(), reportCmd(), scoreCmd())
+	root.AddCommand(runCmd(), runsCmd(), reportCmd(), scoreCmd(), cleanupCmd())
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}
@@ -61,6 +61,7 @@ func runCmd() *cobra.Command {
 		baseSeed  int64
 		kube      runner.KubeConfig
 		useRunner string
+		retries   int
 	)
 
 	cmd := &cobra.Command{
@@ -123,6 +124,10 @@ func runCmd() *cobra.Command {
 				return fmt.Errorf("--runner must be docker or k8s, not %q", useRunner)
 			}
 
+			// infrastructure errors (an evicted pod, a lost node) shouldn't
+			// cost a trial, see runner.WithRetries
+			rn = runner.WithRetries(rn, retries+1, os.Stderr)
+
 			cfg := campaign.Config{
 				DetectTrials: runs, Workers: workers, CPULevels: cpuLevels, LatencyLevels: latencies,
 				BaseSeed: baseSeed, Replays: replays, FindPolluters: polluters,
@@ -155,7 +160,16 @@ func runCmd() *cobra.Command {
 			st := res.Stats
 			fmt.Fprintf(os.Stderr, "  finished in %s: %d trials (%d full suite, %d replays, %d polluter probes, %d focused), %d test executions\n",
 				time.Since(start).Round(time.Second), st.Trials(), st.Detect, st.Replay, st.Probe, st.Focus, st.TestExecutions)
-			fmt.Fprintf(os.Stderr, "  time per stage: %s\n\n", stageTimes(st))
+			fmt.Fprintf(os.Stderr, "  time per stage: %s\n", stageTimes(st))
+			if st.Retried > 0 {
+				fmt.Fprintf(os.Stderr, "  %d trial(s) retried after infrastructure errors\n", st.Retried)
+			}
+			if avg := st.AvgTiming(); avg.Wait+avg.Startup > 0 {
+				fmt.Fprintf(os.Stderr, "  average trial: %s total, %s waiting for a node, %s starting up, %s running tests\n",
+					avg.Total.Round(100*time.Millisecond), avg.Wait.Round(100*time.Millisecond),
+					avg.Startup.Round(100*time.Millisecond), avg.Tests.Round(100*time.Millisecond))
+			}
+			fmt.Fprintln(os.Stderr)
 
 			if ctx.Err() != nil {
 				fmt.Fprintf(os.Stderr, "interrupted, run #%d has partial results\n\n", runID)
@@ -211,6 +225,7 @@ func runCmd() *cobra.Command {
 	f.StringVar(&kube.Context, "kube-context", "", "kubeconfig context for --runner k8s (default: the current one)")
 	f.StringVar(&kube.Namespace, "namespace", "", "namespace for trial pods (default: the context's)")
 	f.StringVar(&kube.CPURequest, "pod-cpu-request", "1", "cpu each pod with no cpu limit asks for, so a node doesn't get more of them than it has cores")
+	f.IntVar(&retries, "retries", 2, "times to rerun a trial that failed for infrastructure reasons, like an evicted pod")
 	_ = cmd.MarkFlagRequired("image")
 	return cmd
 }
@@ -490,4 +505,28 @@ func detectTrials(runs int, runsSet bool, catchRate float64) (int, error) {
 	n := analysis.TrialsToCatch(catchRate, 0.95)
 	fmt.Fprintf(os.Stderr, "--catch-rate %g: %d full-suite trials\n", catchRate, n)
 	return n, nil
+}
+
+func cleanupCmd() *cobra.Command {
+	var kube runner.KubeConfig
+	cmd := &cobra.Command{
+		Use:   "cleanup",
+		Short: "Delete trial pods left on a kubernetes cluster by a flakehunt that was killed",
+		Long: "Deletes every pod flakehunt started in the namespace, from any run. Runs clean up after " +
+			"themselves, so this is only for when flakehunt was killed partway through. Don't use it while " +
+			"another flakehunt run is using the same namespace.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n, err := runner.CleanupAll(cmd.Context(), kube)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("deleted %d pod(s)\n", n)
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&kube.Kubeconfig, "kubeconfig", "", "kubeconfig file (default: the same one kubectl uses)")
+	f.StringVar(&kube.Context, "kube-context", "", "kubeconfig context (default: the current one)")
+	f.StringVar(&kube.Namespace, "namespace", "", "namespace (default: the context's)")
+	return cmd
 }

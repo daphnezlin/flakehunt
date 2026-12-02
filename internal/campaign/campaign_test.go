@@ -2,6 +2,7 @@ package campaign
 
 import (
 	"context"
+	"errors"
 	"math/rand"
 	"path/filepath"
 	"reflect"
@@ -854,3 +855,56 @@ func TestCampaignTrustsTheThreadTraceback(t *testing.T) {
 		t.Errorf("victim: %+v", c)
 	}
 }
+
+// brokenSuite can't run at all, like a cluster that can't pull the image.
+type brokenSuite struct {
+	mu   sync.Mutex
+	runs int
+}
+
+func (b *brokenSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult {
+	b.mu.Lock()
+	b.runs++
+	b.mu.Unlock()
+	return runner.TrialResult{Trial: t, Err: errors.New("pod can't start (ErrImagePull in tests)")}
+}
+
+func TestCampaignStopsWhenNothingRuns(t *testing.T) {
+	cfg := Config{DetectTrials: 60, Workers: 2, BaseSeed: 1, CPULevels: []float64{0}, LatencyLevels: []int{0}, Replays: 5}
+	db, runID := newRun(t, cfg)
+	suite := &brokenSuite{}
+	_, err := New(cfg, db, runID, suite).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "the first 5 trials couldn't run") || !strings.Contains(err.Error(), "ErrImagePull") {
+		t.Errorf("err %v", err)
+	}
+	// stopped early: a few more may have been in flight, but not all 60
+	if suite.runs > 10 {
+		t.Errorf("%d trials ran", suite.runs)
+	}
+}
+
+// once trials have run, a lost one here and there is normal on a cluster
+func TestCampaignKeepsGoingAfterLaterErrors(t *testing.T) {
+	cfg := Config{DetectTrials: 20, Workers: 1, BaseSeed: 1, CPULevels: []float64{0}, LatencyLevels: []int{0}}
+	db, runID := newRun(t, cfg)
+	n := 0
+	rn := runnerFunc(func(ctx context.Context, tr runner.Trial) runner.TrialResult {
+		n++
+		if n > 1 {
+			return runner.TrialResult{Trial: tr, Err: errors.New("pod failed (Evicted)")}
+		}
+		return runner.TrialResult{Trial: tr, Tests: []runner.TestOutcome{{Name: "m::ok"}}, Attempts: 2,
+			Timing: runner.Timing{Wait: time.Second, Total: 4 * time.Second}}
+	})
+	res, err := New(cfg, db, runID, rn).Run(context.Background())
+	if err != nil || res.Stats.Detect != 20 {
+		t.Fatalf("err %v, %d trials", err, res.Stats.Detect)
+	}
+	if res.Stats.Retried != 1 || res.Stats.Timing.Wait != time.Second || res.Stats.AvgTiming().Total != 200*time.Millisecond {
+		t.Errorf("stats %+v, avg %+v", res.Stats, res.Stats.AvgTiming())
+	}
+}
+
+type runnerFunc func(ctx context.Context, t runner.Trial) runner.TrialResult
+
+func (f runnerFunc) Run(ctx context.Context, t runner.Trial) runner.TrialResult { return f(ctx, t) }

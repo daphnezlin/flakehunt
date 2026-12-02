@@ -120,8 +120,8 @@ func TestKubeRunTrial(t *testing.T) {
 	}
 
 	pod := fc.created[0]
-	if want := fmt.Sprintf("flakehunt-%s-7", r.run); pod.Name != want {
-		t.Errorf("name %q, want %q", pod.Name, want)
+	if want := fmt.Sprintf("flakehunt-%s-7-", r.run); !strings.HasPrefix(pod.Name, want) {
+		t.Errorf("name %q, want %q...", pod.Name, want)
 	}
 	if pod.Labels[podRun] != r.run || pod.Labels[podTrial] != "7" || pod.Labels[podLabel] != "1" {
 		t.Errorf("labels %v", pod.Labels)
@@ -480,5 +480,25 @@ func TestProxySetupScript(t *testing.T) {
 	err = run(0)
 	if err == nil || !strings.Contains(err.Error(), setupFailedMark) {
 		t.Errorf("err %v", err)
+	}
+}
+
+func TestPodTiming(t *testing.T) {
+	base := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
+	at := func(s int) metav1.Time { return metav1.NewTime(base.Add(time.Duration(s) * time.Second)) }
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: at(0)}, Status: corev1.PodStatus{
+		Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: at(3)}},
+		ContainerStatuses: []corev1.ContainerStatus{
+			{Name: "toxiproxy", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{StartedAt: at(4), FinishedAt: at(30)}}},
+			{Name: testsContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{StartedAt: at(10), FinishedAt: at(12)}}},
+		},
+	}}
+	got := podTiming(p)
+	if got.Wait != 3*time.Second || got.Startup != 7*time.Second || got.Tests != 2*time.Second {
+		t.Errorf("%+v", got)
+	}
+	// a pod that never got that far just has zeros
+	if got := podTiming(&corev1.Pod{}); got != (Timing{}) {
+		t.Errorf("%+v", got)
 	}
 }
