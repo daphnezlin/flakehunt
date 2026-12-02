@@ -54,10 +54,12 @@ func threadFunc(msg string) string {
 
 var (
 	// pytest's own traceback style: "tests/test_embed_kernel.py:208: AttributeError"
-	// for the frame that raised and "tests/test_embed_kernel.py:208: in trigger_stop"
-	// for the others (--tb=short). Project files show up relative to the rootdir,
-	// python's own files and installed packages show up as absolute paths
-	pytestFrame = regexp.MustCompile(`^([^\s/:][^\s:]*\.py):(\d+): \S`)
+	// for the frame that raised, "tests/test_embed_kernel.py:207: in trigger_stop"
+	// for the others, or just "tests/test_embed_kernel.py:207: " with nothing
+	// after it, depending on how much pytest shows. Project files show up
+	// relative to the rootdir, python's own files and installed packages show
+	// up as absolute paths
+	pytestFrame = regexp.MustCompile(`^([^\s/:][^\s:]*\.py):(\d+):(?:\s|$)`)
 	// python's style, which older pytest versions put in the warning itself:
 	// File "/app/tests/test_embed_kernel.py", line 208, in trigger_stop
 	pythonFrame = regexp.MustCompile(`File "([^"]+\.py)", line (\d+), in \S`)

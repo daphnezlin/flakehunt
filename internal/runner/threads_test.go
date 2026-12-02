@@ -99,6 +99,10 @@ func TestThreadOrigin(t *testing.T) {
 		// a test's thread that crashed inside the project's code still belongs to the test
 		{"test then project", "tests/test_curve.py:30: in start_beat\n    hb.start()\n" +
 			"ipykernel/heartbeat.py:120: ContextTerminated", "tests/test_curve.py:30"},
+		// from ipykernel run 43: a frame that isn't the last one, with nothing after the colon
+		{"bare location", "def trigger_stop():\n        time.sleep(1)\n>       app = IPKernelApp.instance()\n\n\n" +
+			"tests/test_embed_kernel.py:207: \n_ _ _ _ _\n\n/usr/local/lib/python3.12/site-packages/traitlets/config/configurable.py:592: MultipleInstanceError",
+			"tests/test_embed_kernel.py:207"},
 		{"only installed packages", "/usr/local/lib/python3.12/site-packages/zmq/x.py:3: ZMQError", ""},
 	}
 	for _, c := range cases {
