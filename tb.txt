@@ -1,0 +1,200 @@
+self = <Thread(Thread-54 (trigger_stop), stopped 281468886184320)>
+
+    #x1B[0m#x1B[94mdef#x1B[39;49;00m#x1B[90m #x1B[39;49;00m#x1B[92m_bootstrap_inner#x1B[39;49;00m(#x1B[96mself#x1B[39;49;00m):#x1B[90m#x1B[39;49;00m
+        #x1B[94mtry#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+            #x1B[96mself#x1B[39;49;00m._set_ident()#x1B[90m#x1B[39;49;00m
+            #x1B[96mself#x1B[39;49;00m._set_tstate_lock()#x1B[90m#x1B[39;49;00m
+            #x1B[94mif#x1B[39;49;00m _HAVE_THREAD_NATIVE_ID:#x1B[90m#x1B[39;49;00m
+                #x1B[96mself#x1B[39;49;00m._set_native_id()#x1B[90m#x1B[39;49;00m
+            #x1B[96mself#x1B[39;49;00m._started.set()#x1B[90m#x1B[39;49;00m
+            #x1B[94mwith#x1B[39;49;00m _active_limbo_lock:#x1B[90m#x1B[39;49;00m
+                _active[#x1B[96mself#x1B[39;49;00m._ident] = #x1B[96mself#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+                #x1B[94mdel#x1B[39;49;00m _limbo[#x1B[96mself#x1B[39;49;00m]#x1B[90m#x1B[39;49;00m
+    #x1B[90m#x1B[39;49;00m
+            #x1B[94mif#x1B[39;49;00m _trace_hook:#x1B[90m#x1B[39;49;00m
+                _sys.settrace(_trace_hook)#x1B[90m#x1B[39;49;00m
+            #x1B[94mif#x1B[39;49;00m _profile_hook:#x1B[90m#x1B[39;49;00m
+                _sys.setprofile(_profile_hook)#x1B[90m#x1B[39;49;00m
+    #x1B[90m#x1B[39;49;00m
+            #x1B[94mtry#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+>               #x1B[96mself#x1B[39;49;00m.run()#x1B[90m#x1B[39;49;00m
+
+self       = <Thread(Thread-54 (trigger_stop), stopped 281468886184320)>
+
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/threading.py#x1B[0m:1075: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/threading.py#x1B[0m:1012: in run
+    #x1B[0m#x1B[96mself#x1B[39;49;00m._target(*#x1B[96mself#x1B[39;49;00m._args, **#x1B[96mself#x1B[39;49;00m._kwargs)#x1B[90m#x1B[39;49;00m
+        self       = <Thread(Thread-54 (trigger_stop), stopped 281468886184320)>
+#x1B[1m#x1B[31mtests/test_embed_kernel.py#x1B[0m:207: in trigger_stop
+    #x1B[0mapp = IPKernelApp.instance()#x1B[90m#x1B[39;49;00m
+          ^^^^^^^^^^^^^^^^^^^^^^#x1B[90m#x1B[39;49;00m
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+cls = <class 'ipykernel.kernelapp.IPKernelApp'>, args = (), kwargs = {}
+
+    #x1B[0m#x1B[37m@classmethod#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+    #x1B[94mdef#x1B[39;49;00m#x1B[90m #x1B[39;49;00m#x1B[92minstance#x1B[39;49;00m(#x1B[96mcls#x1B[39;49;00m, *args: t.Any, **kwargs: t.Any) -> Self:#x1B[90m#x1B[39;49;00m
+    #x1B[90m    #x1B[39;49;00m#x1B[33m"""Returns a global instance of this class.#x1B[39;49;00m
+    #x1B[33m#x1B[39;49;00m
+    #x1B[33m    This method create a new instance if none have previously been created#x1B[39;49;00m
+    #x1B[33m    and returns a previously created instance is one already exists.#x1B[39;49;00m
+    #x1B[33m#x1B[39;49;00m
+    #x1B[33m    The arguments and keyword arguments passed to this method are passed#x1B[39;49;00m
+    #x1B[33m    on to the :meth:`__init__` method of the class upon instantiation.#x1B[39;49;00m
+    #x1B[33m#x1B[39;49;00m
+    #x1B[33m    Examples#x1B[39;49;00m
+    #x1B[33m    --------#x1B[39;49;00m
+    #x1B[33m    Create a singleton class using instance, and retrieve it::#x1B[39;49;00m
+    #x1B[33m#x1B[39;49;00m
+    #x1B[33m        >>> from traitlets.config.configurable import SingletonConfigurable#x1B[39;49;00m
+    #x1B[33m        >>> class Foo(SingletonConfigurable): pass#x1B[39;49;00m
+    #x1B[33m        >>> foo = Foo.instance()#x1B[39;49;00m
+    #x1B[33m        >>> foo == Foo.instance()#x1B[39;49;00m
+    #x1B[33m        True#x1B[39;49;00m
+    #x1B[33m#x1B[39;49;00m
+    #x1B[33m    Create a subclass that is retrieved using the base class instance::#x1B[39;49;00m
+    #x1B[33m#x1B[39;49;00m
+    #x1B[33m        >>> class Bar(SingletonConfigurable): pass#x1B[39;49;00m
+    #x1B[33m        >>> class Bam(Bar): pass#x1B[39;49;00m
+    #x1B[33m        >>> bam = Bam.instance()#x1B[39;49;00m
+    #x1B[33m        >>> bam == Bar.instance()#x1B[39;49;00m
+    #x1B[33m        True#x1B[39;49;00m
+    #x1B[33m    """#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+        #x1B[90m# Create and save the instance#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+        #x1B[94mif#x1B[39;49;00m #x1B[96mcls#x1B[39;49;00m._instance #x1B[95mis#x1B[39;49;00m #x1B[94mNone#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+            inst = #x1B[96mcls#x1B[39;49;00m(*args, **kwargs)#x1B[90m#x1B[39;49;00m
+            #x1B[90m# Now make sure that the instance will also be returned by#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+            #x1B[90m# parent classes' _instance attribute.#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+            #x1B[94mfor#x1B[39;49;00m subclass #x1B[95min#x1B[39;49;00m #x1B[96mcls#x1B[39;49;00m._walk_mro():#x1B[90m#x1B[39;49;00m
+                subclass._instance = inst#x1B[90m#x1B[39;49;00m
+    #x1B[90m#x1B[39;49;00m
+        #x1B[94mif#x1B[39;49;00m #x1B[96misinstance#x1B[39;49;00m(#x1B[96mcls#x1B[39;49;00m._instance, #x1B[96mcls#x1B[39;49;00m):#x1B[90m#x1B[39;49;00m
+            #x1B[94mreturn#x1B[39;49;00m #x1B[96mcls#x1B[39;49;00m._instance#x1B[90m#x1B[39;49;00m
+        #x1B[94melse#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+>           #x1B[94mraise#x1B[39;49;00m MultipleInstanceError(#x1B[90m#x1B[39;49;00m
+                #x1B[33mf#x1B[39;49;00m#x1B[33m"#x1B[39;49;00m#x1B[33mAn incompatible sibling of #x1B[39;49;00m#x1B[33m'#x1B[39;49;00m#x1B[33m{#x1B[39;49;00m#x1B[96mcls#x1B[39;49;00m.#x1B[91m__name__#x1B[39;49;00m#x1B[33m}#x1B[39;49;00m#x1B[33m'#x1B[39;49;00m#x1B[33m is already instantiated#x1B[39;49;00m#x1B[33m"#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+                #x1B[33mf#x1B[39;49;00m#x1B[33m"#x1B[39;49;00m#x1B[33m as singleton: #x1B[39;49;00m#x1B[33m{#x1B[39;49;00m#x1B[96mtype#x1B[39;49;00m(#x1B[96mcls#x1B[39;49;00m._instance).#x1B[91m__name__#x1B[39;49;00m#x1B[33m}#x1B[39;49;00m#x1B[33m"#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+            )#x1B[90m#x1B[39;49;00m
+#x1B[1m#x1B[31mE           traitlets.config.configurable.MultipleInstanceError: An incompatible sibling of 'IPKernelApp' is already instantiated as singleton: InstallIPythonKernelSpecApp#x1B[0m
+
+args       = ()
+cls        = <class 'ipykernel.kernelapp.IPKernelApp'>
+kwargs     = {}
+
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/site-packages/traitlets/config/configurable.py#x1B[0m:592: MultipleInstanceError
+
+#x1B[33mThe above exception was the direct cause of the following exception:#x1B[0m
+
+cls = <class '_pytest.runner.CallInfo'>
+func = <function call_and_report.<locals>.<lambda> at 0xffff5c21c0e0>
+when = 'setup'
+reraise = (<class '_pytest.outcomes.Exit'>, <class 'KeyboardInterrupt'>)
+
+    #x1B[0m#x1B[37m@classmethod#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+    #x1B[94mdef#x1B[39;49;00m#x1B[90m #x1B[39;49;00m#x1B[92mfrom_call#x1B[39;49;00m(#x1B[90m#x1B[39;49;00m
+        #x1B[96mcls#x1B[39;49;00m,#x1B[90m#x1B[39;49;00m
+        func: Callable[[], TResult],#x1B[90m#x1B[39;49;00m
+        when: Literal[#x1B[33m"#x1B[39;49;00m#x1B[33mcollect#x1B[39;49;00m#x1B[33m"#x1B[39;49;00m, #x1B[33m"#x1B[39;49;00m#x1B[33msetup#x1B[39;49;00m#x1B[33m"#x1B[39;49;00m, #x1B[33m"#x1B[39;49;00m#x1B[33mcall#x1B[39;49;00m#x1B[33m"#x1B[39;49;00m, #x1B[33m"#x1B[39;49;00m#x1B[33mteardown#x1B[39;49;00m#x1B[33m"#x1B[39;49;00m],#x1B[90m#x1B[39;49;00m
+        reraise: #x1B[96mtype#x1B[39;49;00m[#x1B[96mBaseException#x1B[39;49;00m] | #x1B[96mtuple#x1B[39;49;00m[#x1B[96mtype#x1B[39;49;00m[#x1B[96mBaseException#x1B[39;49;00m], ...] | #x1B[94mNone#x1B[39;49;00m = #x1B[94mNone#x1B[39;49;00m,#x1B[90m#x1B[39;49;00m
+    ) -> CallInfo[TResult]:#x1B[90m#x1B[39;49;00m
+    #x1B[90m    #x1B[39;49;00m#x1B[33m"""Call func, wrapping the result in a CallInfo.#x1B[39;49;00m
+    #x1B[33m#x1B[39;49;00m
+    #x1B[33m    :param func:#x1B[39;49;00m
+    #x1B[33m        The function to call. Called without arguments.#x1B[39;49;00m
+    #x1B[33m    :type func: Callable[[], _pytest.runner.TResult]#x1B[39;49;00m
+    #x1B[33m    :param when:#x1B[39;49;00m
+    #x1B[33m        The phase in which the function is called.#x1B[39;49;00m
+    #x1B[33m    :param reraise:#x1B[39;49;00m
+    #x1B[33m        Exception or exceptions that shall propagate if raised by the#x1B[39;49;00m
+    #x1B[33m        function, instead of being wrapped in the CallInfo.#x1B[39;49;00m
+    #x1B[33m    """#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+        excinfo = #x1B[94mNone#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+        instant = timing.Instant()#x1B[90m#x1B[39;49;00m
+        #x1B[94mtry#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+>           result: TResult | #x1B[94mNone#x1B[39;49;00m = func()#x1B[90m#x1B[39;49;00m
+                                     ^^^^^^#x1B[90m#x1B[39;49;00m
+
+cls        = <class '_pytest.runner.CallInfo'>
+duration   = Duration(start=Instant(time=1796174822.1899204, perf_count=363676.906033705), stop=Instant(time=1796174822.788269, perf_count=363677.504382872))
+excinfo    = <ExceptionInfo PytestUnhandledThreadExceptionWarning('Exception in thread Thread-54 (trigger_stop)\nEnable tracemalloc...cated.\nSee https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.') tblen=13>
+func       = <function call_and_report.<locals>.<lambda> at 0xffff5c21c0e0>
+instant    = Instant(time=1796174822.1899204, perf_count=363676.906033705)
+reraise    = (<class '_pytest.outcomes.Exit'>, <class 'KeyboardInterrupt'>)
+result     = None
+when       = 'setup'
+
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/site-packages/_pytest/runner.py#x1B[0m:344: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/site-packages/_pytest/runner.py#x1B[0m:246: in <lambda>
+    #x1B[0m#x1B[94mlambda#x1B[39;49;00m: runtest_hook(item=item, **kwds), when=when, reraise=reraise#x1B[90m#x1B[39;49;00m
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^#x1B[90m#x1B[39;49;00m
+        item       = <Function test_async_await>
+        kwds       = {}
+        runtest_hook = <HookCaller 'pytest_runtest_setup'>
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/site-packages/pluggy/_caller.py#x1B[0m:197: in __call__
+    #x1B[0m#x1B[94mreturn#x1B[39;49;00m #x1B[96mself#x1B[39;49;00m._hookexec(#x1B[90m#x1B[39;49;00m
+        call_kwargs = {'item': <Function test_async_await>}
+        firstresult = False
+        kwargs     = {'item': <Function test_async_await>}
+        self       = <HookCaller 'pytest_runtest_setup'>
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/site-packages/pluggy/_manager.py#x1B[0m:183: in _hookexec
+    #x1B[0m#x1B[94mreturn#x1B[39;49;00m #x1B[96mself#x1B[39;49;00m._inner_hookexec(hook_name, methods, kwargs, firstresult)#x1B[90m#x1B[39;49;00m
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^#x1B[90m#x1B[39;49;00m
+        firstresult = False
+        hook_name  = 'pytest_runtest_setup'
+        kwargs     = {'item': <Function test_async_await>}
+        methods    = [<HookImpl plugin_name='threadexception', plugin=<module '_pytest.threadexception' from '/usr/local/lib/python3.12/sit...pper name='/dev/null' mode='r' encoding='utf-8'>> _state='suspended' _in_suspended=False> _capture_fixture=None>>, ...]
+        self       = <_pytest.config.PytestPluginManager object at 0xffff87cc38f0>
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/site-packages/_pytest/logging.py#x1B[0m:843: in pytest_runtest_setup
+    #x1B[0m#x1B[94myield#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+        empty      = {'setup': []}
+        item       = <Function test_async_await>
+        self       = <_pytest.logging.LoggingPlugin object at 0xffff85f17ec0>
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/site-packages/_pytest/capture.py#x1B[0m:895: in pytest_runtest_setup
+    #x1B[0m#x1B[94mreturn#x1B[39;49;00m (#x1B[94myield#x1B[39;49;00m)#x1B[90m#x1B[39;49;00m
+            ^^^^^#x1B[90m#x1B[39;49;00m
+        item       = <Function test_async_await>
+        self       = <CaptureManager _method='fd' _global_capturing=<MultiCapture out=<FDCapture 1 oldfd=5 _state='suspended' tmpfile=<_io....xtIOWrapper name='/dev/null' mode='r' encoding='utf-8'>> _state='suspended' _in_suspended=False> _capture_fixture=None>
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/site-packages/_pytest/threadexception.py#x1B[0m:142: in pytest_runtest_setup
+    #x1B[0mcollect_thread_exception(item.config)#x1B[90m#x1B[39;49;00m
+        item       = <Function test_async_await>
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/site-packages/_pytest/threadexception.py#x1B[0m:70: in collect_thread_exception
+    #x1B[0m#x1B[94mraise#x1B[39;49;00m errors[#x1B[94m0#x1B[39;49;00m]#x1B[90m#x1B[39;49;00m
+        config     = <_pytest.config.Config object at 0xffff87cec560>
+        msg        = 'Exception in thread Thread-54 (trigger_stop)\n\nTraceback (most recent call last):\n  File "/usr/local/lib/python3.12...ct was allocated.\nSee https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.'
+        pop_thread_exception = <built-in method pop of collections.deque object at 0xffff85ef1030>
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+config = <_pytest.config.Config object at 0xffff87cec560>
+
+    #x1B[0m#x1B[94mdef#x1B[39;49;00m#x1B[90m #x1B[39;49;00m#x1B[92mcollect_thread_exception#x1B[39;49;00m(config: Config) -> #x1B[94mNone#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+        pop_thread_exception = config.stash[thread_exceptions].pop#x1B[90m#x1B[39;49;00m
+        errors: #x1B[96mlist#x1B[39;49;00m[pytest.PytestUnhandledThreadExceptionWarning | #x1B[96mRuntimeError#x1B[39;49;00m] = []#x1B[90m#x1B[39;49;00m
+        meta = #x1B[94mNone#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+        hook_error = #x1B[94mNone#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+        #x1B[94mtry#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+            #x1B[94mwhile#x1B[39;49;00m #x1B[94mTrue#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+                #x1B[94mtry#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+                    meta = pop_thread_exception()#x1B[90m#x1B[39;49;00m
+                #x1B[94mexcept#x1B[39;49;00m #x1B[96mIndexError#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+                    #x1B[94mbreak#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+    #x1B[90m#x1B[39;49;00m
+                #x1B[94mif#x1B[39;49;00m #x1B[96misinstance#x1B[39;49;00m(meta, #x1B[96mBaseException#x1B[39;49;00m):#x1B[90m#x1B[39;49;00m
+                    hook_error = #x1B[96mRuntimeError#x1B[39;49;00m(#x1B[33m"#x1B[39;49;00m#x1B[33mFailed to process thread exception#x1B[39;49;00m#x1B[33m"#x1B[39;49;00m)#x1B[90m#x1B[39;49;00m
+                    hook_error.__cause__ = meta#x1B[90m#x1B[39;49;00m
+                    errors.append(hook_error)#x1B[90m#x1B[39;49;00m
+                    #x1B[94mcontinue#x1B[39;49;00m#x1B[90m#x1B[39;49;00m
+    #x1B[90m#x1B[39;49;00m
+                msg = meta.msg#x1B[90m#x1B[39;49;00m
+                #x1B[94mtry#x1B[39;49;00m:#x1B[90m#x1B[39;49;00m
+>                   warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))#x1B[90m#x1B[39;49;00m
+#x1B[1m#x1B[31mE                   pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-54 (trigger_stop)#x1B[0m
+#x1B[1m#x1B[31mE                   Enable tracemalloc to get traceback where the object was allocated.#x1B[0m
+#x1B[1m#x1B[31mE                   See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.#x1B[0m
+
+config     = <_pytest.config.Config object at 0xffff87cec560>
+msg        = 'Exception in thread Thread-54 (trigger_stop)\n\nTraceback (most recent call last):\n  File "/usr/local/lib/python3.12...ct was allocated.\nSee https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.'
+pop_thread_exception = <built-in method pop of collections.deque object at 0xffff85ef1030>
+
+#x1B[1m#x1B[31m/usr/local/lib/python3.12/site-packages/_pytest/threadexception.py#x1B[0m:58: PytestUnhandledThreadExceptionWarning

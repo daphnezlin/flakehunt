@@ -20,13 +20,20 @@ func traceback(c junitCase) string {
 	case c.Error != nil:
 		t = c.Error.Text
 	}
-	t = strings.TrimSpace(t)
+	t = strings.TrimSpace(colorCode.ReplaceAllString(t, ""))
 	if len(t) > maxTraceback {
 		half := maxTraceback / 2
 		t = t[:half] + "\n\n... (cut) ...\n\n" + t[len(t)-half:]
 	}
 	return strings.ToValidUTF8(t, "")
 }
+
+// colorCode matches terminal color codes, which pytest adds when something
+// turns color on (ipykernel's tests do). The escape character isn't allowed in
+// xml, so pytest's junit writer replaces it with the text "#x1B", which is how
+// they show up in the junit file. They'd break the line matching below and
+// fill a lot of the size limit.
+var colorCode = regexp.MustCompile(`(?:\x1b|#x1B)\[[0-9;]*m`)
 
 // threadException is pytest's message when a background thread raised and
 // nothing caught it.

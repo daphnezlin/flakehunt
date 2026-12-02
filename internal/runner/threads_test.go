@@ -108,6 +108,28 @@ func TestThreadOrigin(t *testing.T) {
 	}
 }
 
+// from ipykernel run 41, where pytest printed in color: the junit file has
+// "#x1B" where the escape character was
+func TestColorCodesAreStripped(t *testing.T) {
+	tb := "#x1B[1m#x1B[31m/usr/local/lib/python3.12/threading.py#x1B[0m:1012: in run\n" +
+		"    #x1B[0m#x1B[96mself#x1B[39;49;00m._target()#x1B[90m#x1B[39;49;00m\n" +
+		"#x1B[1m#x1B[31mtests/test_embed_kernel.py#x1B[0m:207: in trigger_stop\n" +
+		"    #x1B[0mapp = IPKernelApp.instance()#x1B[90m#x1B[39;49;00m\n" +
+		"#x1B[1m#x1B[31mE           traitlets.config.configurable.MultipleInstanceError: boom#x1B[0m\n" +
+		"\x1b[33m" + chainMarker + ":\x1b[0m"
+	got, err := ParseJUnit(strings.NewReader(junitWith(threadMessage, tb)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := got[0]
+	if o.ThreadOrigin != "tests/test_embed_kernel.py:207" {
+		t.Errorf("origin: %q", o.ThreadOrigin)
+	}
+	if strings.Contains(o.Traceback, "#x1B") || strings.Contains(o.Traceback, "\x1b") {
+		t.Errorf("color codes kept: %q", o.Traceback)
+	}
+}
+
 func TestOnlyThreadFailuresGetAnOrigin(t *testing.T) {
 	tb := "    def test_x():\n>       assert f() == 2\nE       assert 1 == 2\n\ntests/test_x.py:4: AssertionError"
 	got, err := ParseJUnit(strings.NewReader(junitWith("assert 1 == 2", tb)))
