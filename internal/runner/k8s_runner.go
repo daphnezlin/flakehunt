@@ -234,6 +234,11 @@ func (r *KubeRunner) pod(name string, cmd []string) *corev1.Pod {
 			RestartPolicy: corev1.RestartPolicyNever,
 			// trials don't talk to the cluster
 			AutomountServiceAccountToken: ptr(false),
+			// nothing in a trial's pod needs a graceful shutdown. The default
+			// is 30s, and a service that ignores SIGTERM (python -m
+			// http.server, as the main process in its container, does) held
+			// every pod for all of it after the tests were done
+			TerminationGracePeriodSeconds: ptr(int64(1)),
 			Containers: []corev1.Container{{
 				Name: testsContainer, Image: r.image, Command: cmd, Env: append([]corev1.EnvVar{}, r.env...),
 				ImagePullPolicy: pullPolicy,
@@ -276,6 +281,18 @@ func (r *KubeRunner) runPod(ctx context.Context, pod *corev1.Pod) (podResult, er
 		out.node = p.Spec.NodeName
 		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 			out.timing = podTiming(p)
+		}
+		// done as soon as the tests are: podScript exits 0 once it has
+		// printed the results, so there's no need to wait for the service
+		// and toxiproxy to stop as well. Anything else waits for the pod to
+		// finish, so a deadline still shows up as a timeout
+		if testsSucceeded(p) && p.Status.Phase != corev1.PodFailed {
+			out.timing = podTiming(p)
+			out.logs, err = r.logs(ctx, name)
+			if err != nil {
+				return out, fmt.Errorf("read pod logs: %w", err)
+			}
+			return out, nil
 		}
 		switch p.Status.Phase {
 		case corev1.PodSucceeded:

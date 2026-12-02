@@ -502,3 +502,35 @@ func TestPodTiming(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// the results are read as soon as the tests are done, without waiting for
+// the service sidecars to stop
+func TestKubeDoneWhenTestsAre(t *testing.T) {
+	r, fc := newFakeCluster(t, func(name string, n int) corev1.PodStatus {
+		return corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{
+			{Name: testsContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}}}}
+	}, func(string) string { return trialLogs(twoTests) }, KubeConfig{Service: zooService(true)})
+	res := r.Run(context.Background(), Trial{ID: 1})
+	if res.Err != nil || len(res.Tests) != 2 {
+		t.Fatalf("err %v, tests %v", res.Err, res.Tests)
+	}
+	if g := fc.created[0].Spec.TerminationGracePeriodSeconds; g == nil || *g != 1 {
+		t.Errorf("grace period %v", g)
+	}
+}
+
+// a tests container killed at the deadline exits non-zero before the pod
+// is marked failed. That has to wait for the pod, so it shows up as a timeout
+func TestKubeKilledAtDeadline(t *testing.T) {
+	killed := corev1.ContainerStatus{Name: testsContainer, State: corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}}}
+	r, _ := newFakeCluster(t, func(name string, n int) corev1.PodStatus {
+		if n < 2 {
+			return corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{killed}}
+		}
+		return corev1.PodStatus{Phase: corev1.PodFailed, Reason: "DeadlineExceeded", ContainerStatuses: []corev1.ContainerStatus{killed}}
+	}, func(string) string { return "" }, KubeConfig{})
+	if res := r.Run(context.Background(), Trial{ID: 1}); !res.TimedOut || res.Err != nil {
+		t.Errorf("timed out %v, err %v", res.TimedOut, res.Err)
+	}
+}

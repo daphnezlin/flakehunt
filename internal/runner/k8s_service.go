@@ -90,6 +90,17 @@ func (r *KubeRunner) addService(pod *corev1.Pod, t Trial) {
 	}
 }
 
+// testsSucceeded is whether the test container exited 0, which podScript
+// does once it has printed the results.
+func testsSucceeded(p *corev1.Pod) bool {
+	for _, c := range p.Status.ContainerStatuses {
+		if c.Name == testsContainer && c.State.Terminated != nil && c.State.Terminated.ExitCode == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // testsStarted is whether the test container ever ran. When it didn't, a
 // pod past its deadline was stuck waiting for its sidecars, not a hung test.
 func testsStarted(p *corev1.Pod) bool {
