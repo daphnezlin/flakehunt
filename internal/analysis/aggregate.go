@@ -35,6 +35,8 @@ type TestStats struct {
 	ThreadExceptions int
 	Unraisables      int                    // failures from an unraisable exception (see unraisable)
 	errors           map[string]*ErrorGroup // keyed by errorKey
+	threadOwners     map[string]int         // see addThread
+	threadWhere      string
 
 	// every test's result from the first failing trial, in the order they ran.
 	// the polluter search needs to know what ran before it
@@ -99,7 +101,7 @@ func (a *Aggregate) Add(res runner.TrialResult) {
 			if o.Hung {
 				s.Hangs++
 			}
-			s.addError(o.Message)
+			s.addError(o)
 			s.Failing = append(s.Failing, res.Trial)
 			if s.FirstFailure == nil {
 				s.FirstFailure = res.Tests

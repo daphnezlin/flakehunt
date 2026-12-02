@@ -368,3 +368,53 @@ func TestSlowdownScoring(t *testing.T) {
 		t.Errorf("no slower level to compare, want NaN, got %v", p)
 	}
 }
+
+// thread failures where the traceback says which test started the thread
+func TestThreadSource(t *testing.T) {
+	thread := func(owner string) runner.TestOutcome {
+		return runner.TestOutcome{Failed: true, Message: "pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-7 (trigger_stop)",
+			ThreadFunc: "trigger_stop", ThreadOrigin: "tests/test_x.py:63", ThreadOwner: owner}
+	}
+	analyze := func(outcomes ...runner.TestOutcome) Cause {
+		agg := NewAggregate()
+		for i := 0; i < 20; i++ {
+			o := runner.TestOutcome{Name: "tests.test_x::test_start_app[1]"}
+			if i < len(outcomes) {
+				o = outcomes[i]
+				o.Name = "tests.test_x::test_start_app[1]"
+			}
+			agg.Add(runner.TrialResult{Trial: runner.Trial{ID: i, Seed: int64(i)}, Tests: []runner.TestOutcome{o}})
+		}
+		// the seed reproduced it every time, which used to make it "order-dependent"
+		causes := Analyze(agg, map[string]*Count{"tests.test_x::test_start_app[1]": {Runs: 5, Failures: 5}}, nil)
+		return causes[0]
+	}
+
+	// like test_start_app in ipykernel run 40: its own thread, not an earlier test's
+	c := analyze(thread("tests.test_x::test_start_app"), thread("tests.test_x::test_start_app"))
+	if c.Label != "thread exception" || !strings.Contains(c.Detail, "this test starts itself (trigger_stop at tests/test_x.py:63)") {
+		t.Errorf("own thread: %s: %s", c.Label, c.Detail)
+	}
+
+	// like test_debug_requests_sequential: test_embed_kernel_func's thread
+	c = analyze(thread("tests.test_e::test_embed_kernel_func"), thread("tests.test_e::test_embed_kernel_func"))
+	if c.Label != "order-dependent" || !strings.Contains(c.Detail, "started by tests.test_e::test_embed_kernel_func") {
+		t.Errorf("other test's thread: %s: %s", c.Label, c.Detail)
+	}
+	if !c.ThreadExplained() {
+		t.Error("should be explained")
+	}
+
+	// threads from two different tests, or one that couldn't be placed: the
+	// traceback doesn't settle it, so the old rules apply
+	for name, outcomes := range map[string][]runner.TestOutcome{
+		"two owners": {thread("tests.test_e::a"), thread("tests.test_e::b")},
+		"unplaced":   {thread("tests.test_e::a"), thread("")},
+		"not all":    {thread("tests.test_e::a"), {Failed: true, Message: "AssertionError"}},
+	} {
+		c := analyze(outcomes...)
+		if c.ThreadExplained() || strings.Contains(c.Detail, "started by") || strings.Contains(c.Detail, "starts itself") {
+			t.Errorf("%s: %s: %s", name, c.Label, c.Detail)
+		}
+	}
+}

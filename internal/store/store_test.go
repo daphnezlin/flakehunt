@@ -26,7 +26,9 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 
 	trials := []runner.TrialResult{
-		{Trial: runner.Trial{ID: 1, Seed: 100}, Tests: []runner.TestOutcome{{Name: "m::flaky", Failed: true}, {Name: "m::ok"}, {Name: "m::skipped", Skip: true}}},
+		{Trial: runner.Trial{ID: 1, Seed: 100}, Tests: []runner.TestOutcome{{Name: "m::flaky", Failed: true,
+			Message: "pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-1 (stop)", Traceback: "the whole thing",
+			ThreadFunc: "stop", ThreadOrigin: "t.py:3", ThreadOwner: "m::leaker"}, {Name: "m::ok"}, {Name: "m::skipped", Skip: true}}},
 		{Trial: runner.Trial{ID: 2, Seed: 200}, Tests: []runner.TestOutcome{{Name: "m::flaky"}, {Name: "m::ok"}}},
 		{Trial: runner.Trial{ID: 3, Seed: 300}, TimedOut: true},
 		{Trial: runner.Trial{ID: 4, Seed: 400}, Err: errors.New("no results file")},
@@ -52,6 +54,12 @@ func TestStoreRoundTrip(t *testing.T) {
 	flaky := loaded.Tests["m::flaky"]
 	if flaky == nil || flaky.Runs != 2 || flaky.Failures != 1 || flaky.Failing[0].Seed != 100 {
 		t.Errorf("flaky stats: got %+v", flaky)
+	}
+	if owner, where := flaky.ThreadSource(); owner != "m::leaker" || where != "stop at t.py:3" {
+		t.Errorf("thread source: %q %q", owner, where)
+	}
+	if errs := flaky.Errors(); len(errs) != 1 || errs[0].Traceback != "the whole thing" {
+		t.Errorf("traceback: %+v", errs)
 	}
 	if _, ok := loaded.Tests["m::skipped"]; ok {
 		t.Errorf("skipped test shouldn't be counted")

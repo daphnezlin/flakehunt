@@ -170,7 +170,8 @@ func TestEvidenceShowsSkips(t *testing.T) {
 
 func TestErrorsInReports(t *testing.T) {
 	errs := []analysis.ErrorGroup{
-		{Example: "pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-65 (trigger_stop)", Count: 3},
+		{Example: "pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-65 (trigger_stop)", Count: 3,
+			Traceback: "tests/test_embed_kernel.py:208: AttributeError <boom>"},
 		{Example: "AssertionError: assert `a` | b", Count: 1},
 	}
 	line := errorLine(errs)
@@ -185,7 +186,8 @@ func TestErrorsInReports(t *testing.T) {
 	var b strings.Builder
 	writeErrors(&b, errs)
 	md := b.String()
-	for _, want := range []string{"### Errors", "2 different ways", "| 3 | `pytest.Pytest", "| 1 | `AssertionError: assert 'a' \\| b` |"} {
+	for _, want := range []string{"### Errors", "2 different ways", "| 3 | `pytest.Pytest", "| 1 | `AssertionError: assert 'a' \\| b` |",
+		"<details><summary>Traceback: pytest.PytestUnhandledThreadExceptionWarning", "````text\ntests/test_embed_kernel.py:208: AttributeError <boom>\n````"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown missing %q:\n%s", want, md)
 		}

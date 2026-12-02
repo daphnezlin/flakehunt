@@ -225,12 +225,17 @@ parts, for tests that read them separately.
    - tests that hit `--test-timeout` in at least half their failures are labelled hangs, even if
      their seed seems to explain them too
    - tests whose every failure was an exception in a background thread (pytest's
-     `PytestUnhandledThreadExceptionWarning`) are labelled thread exceptions, unless the seed
-     reproduces them. Exceptions from somewhere else outside the test, like a `__del__` method
-     (`PytestUnraisableExceptionWarning`), are labelled unraisable exceptions the same way
-   - every failure's error message is saved, and the report groups a test's failures by error.
-     Messages that only differ in numbers, like thread names, addresses or timeouts, count as the
-     same error
+     `PytestUnhandledThreadExceptionWarning`) are labelled from the thread's traceback, which says
+     where the thread's code is. flakehunt looks that line up in the project's source to find the
+     test that started the thread. If it's the test's own thread, it's a race inside the test. If
+     it's another test's, that test left it running, so it's order-dependent and names that test,
+     with no polluter search needed. When the traceback doesn't say, they're labelled thread
+     exceptions, unless the seed reproduces them. Exceptions from somewhere else outside the test,
+     like a `__del__` method (`PytestUnraisableExceptionWarning`), are labelled unraisable
+     exceptions the same way
+   - every failure's error message and full traceback are saved, and the report groups a test's
+     failures by error, with one traceback for each. Messages that only differ in numbers, like
+     thread names, addresses or timeouts, count as the same error
    - its failing seed is rerun with no limits. Failing every time means the seed alone causes it,
      but only if that streak is unlikely given how often the test fails anyway. If it isn't yet,
      the seed gets more reruns. Tests that first failed in the same trial share these reruns, and
@@ -341,6 +346,17 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
   with "fails only when several earlier tests run together". True, but it sent you looking for the
   wrong thing. When every failure is a thread exception, the detail now says an earlier test
   started a thread that died during this one.
+- **Read the thread's traceback instead of guessing.** Run 40 on ipykernel showed the thread
+  name isn't enough: `test_embed_kernel_func` and `test_start_app` both start a thread running a
+  function called `trigger_stop`. flakehunt saw `Thread-66 (trigger_stop)` on `test_start_app`,
+  and since it failed on its own, said it "only passes when an earlier test has set something up",
+  without knowing whose thread it was. flakehunt only kept the first line of each error, but the
+  junit file already had the whole traceback, including the line in the project where the thread's
+  code is. Now it keeps that, and looks the line up with Python's `ast` module in the image (so it
+  always matches the code that ran) to find which test it's in. Victims of the same thread now get
+  the same label (`test_embed_kernel_reentrant` and `test_embed_kernel_namespace` used to get
+  different ones from the same evidence), and their polluter searches are skipped, since they were
+  only guessing at what the traceback says directly.
 - **Skips count as passes.** ipykernel's `test_pylab` skips itself when matplotlib isn't
   installed, but its fixture runs first. In runs where `test_embed_kernel_func` broke the
   in-process kernel, the fixture failed before the test got to its skip. flakehunt used to drop
@@ -378,7 +394,11 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
 - A test with two separate problems, like an order dependency and a timing race, is reported as
   order-dependent, with the timing trend treated as chance. The report lists its different errors,
   so the second problem usually shows up there, but the cause is still one label.
-- Error messages are only saved from this version on, so older runs show no errors.
+- Error messages and tracebacks are only saved from the versions that added them, so older runs
+  show fewer details.
+- Finding which test started a thread only works when the thread's code is in a test function.
+  A thread started from a fixture or from the project's own code (like ipykernel's heartbeat) gets
+  the plain thread exception label.
 - A test that fails on its own with any seed is labelled as needing setup from an earlier test, but
   there's no search for which test sets it up, or for something else that also breaks it.
 - Tests with no sign of a CPU or network effect after 2 focus batches stop being focused. That saves

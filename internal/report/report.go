@@ -5,6 +5,7 @@ import (
 	"github.com/daphnezlin/flakehunt/internal/analysis"
 	"github.com/daphnezlin/flakehunt/internal/runner"
 	"github.com/daphnezlin/flakehunt/internal/store"
+	"html"
 	"io"
 	"os"
 	"path/filepath"
@@ -341,6 +342,15 @@ func writeErrors(b *strings.Builder, errs []analysis.ErrorGroup) {
 		fmt.Fprintf(b, "| %d | `%s` |\n", e.Count, msg)
 	}
 	b.WriteString("\n")
+	// the whole traceback for one failure of each kind, folded so the report
+	// stays skimmable
+	for _, e := range errs {
+		if e.Traceback == "" {
+			continue
+		}
+		fmt.Fprintf(b, "<details><summary>Traceback: %s</summary>\n\n````text\n%s\n````\n\n</details>\n\n",
+			html.EscapeString(shorten(e.Example, 100)), e.Traceback)
+	}
 }
 
 func shorten(s string, n int) string {

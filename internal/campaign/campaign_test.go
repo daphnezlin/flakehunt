@@ -796,3 +796,61 @@ func TestNextWaveSpreadsSameTrialVictims(t *testing.T) {
 		t.Errorf("waves %v, want %v", waves, want)
 	}
 }
+
+// leakSuite is ipykernel's trigger_stop problem: leaker starts a thread that
+// outlives it, and victim fails with that thread's exception whenever it
+// runs after leaker. The traceback names leaker, so no search is needed.
+type leakSuite struct {
+	mu     sync.Mutex
+	probes int
+}
+
+func (s *leakSuite) Run(ctx context.Context, t runner.Trial) runner.TrialResult {
+	if t.Probe == "polluter" {
+		s.mu.Lock()
+		s.probes++
+		s.mu.Unlock()
+	}
+	order := t.Tests
+	if len(order) == 0 {
+		order = []string{"t.py::victim", "t.py::leaker", "t.py::ok"}
+		if t.Seed%2 == 0 {
+			order[0], order[1] = order[1], order[0]
+		}
+	}
+	leaked := false
+	var out []runner.TestOutcome
+	for _, id := range order {
+		o := runner.TestOutcome{Name: "m::" + strings.TrimPrefix(id, "t.py::"), NodeID: id}
+		switch id {
+		case "t.py::leaker":
+			leaked = true
+		case "t.py::victim":
+			if leaked {
+				o.Failed = true
+				o.Message = "pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-3 (trigger_stop)"
+				o.ThreadFunc, o.ThreadOrigin, o.ThreadOwner = "trigger_stop", "t.py:12", "m::leaker"
+			}
+		}
+		out = append(out, o)
+	}
+	return runner.TrialResult{Trial: t, Tests: out}
+}
+
+func TestCampaignTrustsTheThreadTraceback(t *testing.T) {
+	cfg := Config{DetectTrials: 20, Workers: 2, BaseSeed: 7, CPULevels: []float64{0}, LatencyLevels: []int{0},
+		Replays: 5, FindPolluters: true}
+	db, runID := newRun(t, cfg)
+	suite := &leakSuite{}
+	res, err := New(cfg, db, runID, suite).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suite.probes != 0 {
+		t.Errorf("ran %d polluter probes, the traceback already says who started the thread", suite.probes)
+	}
+	c := analysis.CausesByName(res.Causes())["m::victim"]
+	if c == nil || c.Label != "order-dependent" || !strings.Contains(c.Detail, "started by m::leaker (trigger_stop at t.py:12)") {
+		t.Errorf("victim: %+v", c)
+	}
+}

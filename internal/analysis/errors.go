@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"github.com/daphnezlin/flakehunt/internal/runner"
 	"regexp"
 	"sort"
 	"strings"
@@ -10,8 +11,9 @@ import (
 // numbers count as the same error, so "Thread-65" and "Thread-71", or two
 // different memory addresses, don't split one problem into two.
 type ErrorGroup struct {
-	Example string // the first message seen, as pytest wrote it
-	Count   int
+	Example   string // the first message seen, as pytest wrote it
+	Traceback string // that failure's whole traceback, "" for runs from before they were saved
+	Count     int
 }
 
 var (
@@ -43,13 +45,15 @@ func unraisable(msg string) bool {
 		strings.Contains(msg, "unraisable exception warnings")
 }
 
-func (s *TestStats) addError(msg string) {
+func (s *TestStats) addError(o runner.TestOutcome) {
+	msg := o.Message
 	if msg == "" {
 		return // runs from before messages were saved
 	}
 	switch {
 	case threadException(msg):
 		s.ThreadExceptions++
+		s.addThread(o)
 	case unraisable(msg):
 		s.Unraisables++
 	}
@@ -61,7 +65,38 @@ func (s *TestStats) addError(msg string) {
 		g.Count++
 		return
 	}
-	s.errors[k] = &ErrorGroup{Example: msg, Count: 1}
+	s.errors[k] = &ErrorGroup{Example: msg, Traceback: o.Traceback, Count: 1}
+}
+
+// addThread counts which test started the thread behind a thread failure.
+// "" counts the ones that couldn't be placed.
+func (s *TestStats) addThread(o runner.TestOutcome) {
+	if s.threadOwners == nil {
+		s.threadOwners = map[string]int{}
+	}
+	s.threadOwners[o.ThreadOwner]++
+	if o.ThreadOwner != "" && s.threadWhere == "" {
+		s.threadWhere = o.ThreadOrigin
+		if o.ThreadFunc != "" {
+			s.threadWhere = o.ThreadFunc + " at " + o.ThreadOrigin
+		}
+	}
+}
+
+// ThreadSource is the test that started the background thread behind every
+// one of this test's thread failures, and where the thread's code is
+// ("trigger_stop at tests/test_embed_kernel.py:208"). "" if it had none, if
+// any couldn't be placed in a test, or if they came from more than one test.
+func (s TestStats) ThreadSource() (owner, where string) {
+	if len(s.threadOwners) != 1 {
+		return "", ""
+	}
+	for owner := range s.threadOwners {
+		if owner != "" {
+			return owner, s.threadWhere
+		}
+	}
+	return "", ""
 }
 
 // Errors is every kind of failure the test had, most common first. Empty for

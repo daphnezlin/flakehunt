@@ -111,6 +111,14 @@ var migrations = []string{
 	`
 	ALTER TABLE results ADD COLUMN message TEXT NOT NULL DEFAULT '';
 	`,
+	// 12: the whole failure, and for an exception in a background thread,
+	// where it raised and which test that's in ('' for older runs)
+	`
+	ALTER TABLE results ADD COLUMN traceback TEXT NOT NULL DEFAULT '';
+	ALTER TABLE results ADD COLUMN thread_func TEXT NOT NULL DEFAULT '';
+	ALTER TABLE results ADD COLUMN thread_origin TEXT NOT NULL DEFAULT '';
+	ALTER TABLE results ADD COLUMN thread_owner TEXT NOT NULL DEFAULT '';
+	`,
 }
 
 type Store struct {
@@ -276,22 +284,27 @@ func (s *Store) SaveTrial(runID int64, res runner.TrialResult) error {
 		}
 	}
 
-	stmt, err := tx.Prepare(`INSERT INTO results (run_id, trial_id, test, outcome, message) VALUES (?, ?, ?, ?, ?)`)
+	stmt, err := tx.Prepare(`INSERT INTO results (run_id, trial_id, test, outcome, message, traceback, thread_func,
+		thread_origin, thread_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, t := range res.Tests {
-		outcome, msg := "pass", ""
+		outcome := "pass"
 		switch {
 		case t.Skip:
 			outcome = "skip"
 		case t.Hung:
-			outcome, msg = "timeout", t.Message
+			outcome = "timeout"
 		case t.Failed:
-			outcome, msg = "fail", t.Message
+			outcome = "fail"
 		}
-		if _, err := stmt.Exec(runID, res.Trial.ID, t.Name, outcome, msg); err != nil {
+		if outcome == "pass" || outcome == "skip" {
+			t = runner.TestOutcome{Name: t.Name} // only failures keep what went wrong
+		}
+		if _, err := stmt.Exec(runID, res.Trial.ID, t.Name, outcome, t.Message, t.Traceback, t.ThreadFunc,
+			t.ThreadOrigin, t.ThreadOwner); err != nil {
 			return err
 		}
 	}
@@ -384,20 +397,23 @@ func (s *Store) LoadAggregate(runID int64) (*analysis.Aggregate, error) {
 		return nil, err
 	}
 
-	rows, err = s.db.Query(`SELECT trial_id, test, outcome, message FROM results WHERE run_id = ? ORDER BY rowid`, runID)
+	rows, err = s.db.Query(`SELECT trial_id, test, outcome, message, traceback, thread_func, thread_origin, thread_owner
+		FROM results WHERE run_id = ? ORDER BY rowid`, runID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int
-		var test, outcome, msg string
-		if err := rows.Scan(&id, &test, &outcome, &msg); err != nil {
+		var test, outcome string
+		var o runner.TestOutcome
+		if err := rows.Scan(&id, &test, &outcome, &o.Message, &o.Traceback, &o.ThreadFunc, &o.ThreadOrigin,
+			&o.ThreadOwner); err != nil {
 			return nil, err
 		}
 		if tr := trials[id]; tr != nil { // nil for replay trials
-			tr.Tests = append(tr.Tests, runner.TestOutcome{Name: test, Failed: outcome == "fail" || outcome == "timeout",
-				Hung: outcome == "timeout", Skip: outcome == "skip", Message: msg})
+			o.Name, o.Failed, o.Hung, o.Skip = test, outcome == "fail" || outcome == "timeout", outcome == "timeout", outcome == "skip"
+			tr.Tests = append(tr.Tests, o)
 		}
 	}
 	if err := rows.Err(); err != nil {

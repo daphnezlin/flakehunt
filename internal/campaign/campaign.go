@@ -409,6 +409,11 @@ func (c *Campaign) findPolluters(ctx context.Context) error {
 	// real cause and a minimal repro
 	var todo []analysis.Cause
 	for _, cause := range analysis.AnalyzeAt(c.res.Agg, c.res.Replays, nil, c.res.Alpha) {
+		if cause.ThreadExplained() {
+			// the traceback already says which test started the thread
+			fmt.Fprintf(c.cfg.Log, "  not searching for what breaks %s: its thread came from %s\n", cause.Test, cause.ThreadOwner)
+			continue
+		}
 		if cause.SeedDetermined() {
 			todo = append(todo, cause)
 		}

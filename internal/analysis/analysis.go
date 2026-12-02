@@ -36,10 +36,14 @@ type Cause struct {
 	// else outside the test like a __del__ method
 	ThreadExceptions int
 	Unraisables      int
-	BaseRate         float64 // how often it fails in full-suite trials, whatever the seed
-	Alpha            float64 // threshold the q-values were compared against
-	Label            string
-	Detail           string
+	// the test that started the thread behind every thread failure, and
+	// where it raised, when the tracebacks say (see TestStats.ThreadSource)
+	ThreadOwner string
+	ThreadWhere string
+	BaseRate    float64 // how often it fails in full-suite trials, whatever the seed
+	Alpha       float64 // threshold the q-values were compared against
+	Label       string
+	Detail      string
 }
 
 // TrendPValue checks if failures go up as conditions get worse (less cpu, more
@@ -182,6 +186,7 @@ func AnalyzeAt(agg *Aggregate, replays map[string]*Count, polluters map[string]P
 			ps = append(ps, p)
 			setQ = append(setQ, func(q float64) { causes[i].NetQ = q })
 		}
+		c.ThreadOwner, c.ThreadWhere = s.ThreadSource()
 		if r := replays[s.Name]; r != nil {
 			c.Replays = *r
 		}
@@ -203,6 +208,12 @@ func AnalyzeAt(agg *Aggregate, replays map[string]*Count, polluters map[string]P
 func classify(c Cause) (label, detail string) {
 	cpu := c.CPUSensitive()
 	net := c.NetworkSensitive()
+	if c.ThreadExplained() {
+		// the traceback names the test the thread came from, which is direct
+		// evidence. replays and polluter searches only guess at it, and get it
+		// wrong when the thread is the test's own
+		return classifyThread(c, cpu, net)
+	}
 	replayed := c.Replays.Runs > 0
 	seed := c.SeedDetermined()
 	// the polluter search reruns the exact failing order. if that passed, the
@@ -325,6 +336,39 @@ func classifySeed(p PolluterResult) (label, detail string) {
 	default:
 		return "order-dependent", "passes on its own but fails in the full run order"
 	}
+}
+
+// ThreadExplained is true when every failure was an exception in a
+// background thread and the tracebacks say which test started it. The
+// polluter search is skipped for these, since it would only be guessing.
+func (c Cause) ThreadExplained() bool { return c.allThread() && c.ThreadOwner != "" }
+
+// classifyThread uses where the thread came from. If it's the test's own
+// thread, it's a race inside the test (in ipykernel, test_start_app's thread
+// stops the app after 1s, before the app has an event loop when the cpu is
+// slow). If another test started it, that test left it running, and that's
+// the test to fix.
+func classifyThread(c Cause, cpu, net bool) (label, detail string) {
+	trend := ""
+	if cpu || net {
+		trend = fmt.Sprintf(", and it happened more with %s", trendName(cpu, net))
+	}
+	if sameTest(c.Test, c.ThreadOwner) {
+		return "thread exception", "every failure was an exception in a background thread this test starts itself (" +
+			c.ThreadWhere + "), so it's a race inside the test, not something an earlier test left behind" + trend
+	}
+	return "order-dependent", "every failure was an exception in a background thread started by " + c.ThreadOwner +
+		" (" + c.ThreadWhere + "), which was still running after that test finished. Fix it there, e.g. by " +
+		"joining the thread before the test ends" + trend
+}
+
+// sameTest compares a test name with a thread owner, which has no
+// parameters: "m::test_x[1-True]" and "m::test_x" are the same test.
+func sameTest(name, owner string) bool {
+	if i := strings.Index(name, "["); i >= 0 {
+		name = name[:i]
+	}
+	return name == owner
 }
 
 // allThread is true when every failure was a background thread's exception.
