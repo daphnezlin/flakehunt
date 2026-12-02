@@ -37,6 +37,7 @@ type TestStats struct {
 	errors           map[string]*ErrorGroup // keyed by errorKey
 	threadOwners     map[string]int         // see addThread
 	threadWhere      string
+	threadCode       map[string]int // where each thread's code is, for threads no test owns
 
 	// every test's result from the first failing trial, in the order they ran.
 	// the polluter search needs to know what ran before it

@@ -411,7 +411,11 @@ func (c *Campaign) findPolluters(ctx context.Context) error {
 	for _, cause := range analysis.AnalyzeAt(c.res.Agg, c.res.Replays, nil, c.res.Alpha) {
 		if cause.ThreadExplained() {
 			// the traceback already says which test started the thread
-			fmt.Fprintf(c.cfg.Log, "  not searching for what breaks %s: its thread came from %s\n", cause.Test, cause.ThreadOwner)
+			from := cause.ThreadOwner
+			if from == "" {
+				from = "the project's own code (" + cause.ThreadCode + ")"
+			}
+			fmt.Fprintf(c.cfg.Log, "  not searching for what breaks %s: its thread came from %s\n", cause.Test, from)
 			continue
 		}
 		if cause.SeedDetermined() {

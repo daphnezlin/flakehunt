@@ -40,10 +40,12 @@ type Cause struct {
 	// where it raised, when the tracebacks say (see TestStats.ThreadSource)
 	ThreadOwner string
 	ThreadWhere string
-	BaseRate    float64 // how often it fails in full-suite trials, whatever the seed
-	Alpha       float64 // threshold the q-values were compared against
-	Label       string
-	Detail      string
+	// where a thread no test owns has its code, see TestStats.ThreadCode
+	ThreadCode string
+	BaseRate   float64 // how often it fails in full-suite trials, whatever the seed
+	Alpha      float64 // threshold the q-values were compared against
+	Label      string
+	Detail     string
 }
 
 // TrendPValue checks if failures go up as conditions get worse (less cpu, more
@@ -187,6 +189,7 @@ func AnalyzeAt(agg *Aggregate, replays map[string]*Count, polluters map[string]P
 			setQ = append(setQ, func(q float64) { causes[i].NetQ = q })
 		}
 		c.ThreadOwner, c.ThreadWhere = s.ThreadSource()
+		c.ThreadCode = s.ThreadCode()
 		if r := replays[s.Name]; r != nil {
 			c.Replays = *r
 		}
@@ -339,9 +342,12 @@ func classifySeed(p PolluterResult) (label, detail string) {
 }
 
 // ThreadExplained is true when every failure was an exception in a
-// background thread and the tracebacks say which test started it. The
+// background thread and the tracebacks say which test started it, or that
+// it's a thread running the project's own code. The
 // polluter search is skipped for these, since it would only be guessing.
-func (c Cause) ThreadExplained() bool { return c.allThread() && c.ThreadOwner != "" }
+func (c Cause) ThreadExplained() bool {
+	return c.allThread() && (c.ThreadOwner != "" || c.ThreadCode != "")
+}
 
 // classifyThread uses where the thread came from. If it's the test's own
 // thread, it's a race inside the test (in ipykernel, test_start_app's thread
@@ -352,6 +358,11 @@ func classifyThread(c Cause, cpu, net bool) (label, detail string) {
 	trend := ""
 	if cpu || net {
 		trend = fmt.Sprintf(", and it happened more with %s", trendName(cpu, net))
+	}
+	if c.ThreadOwner == "" {
+		return "thread exception", "every failure was an exception in a background thread running the project's own " +
+			"code (" + c.ThreadCode + "), not a test's, so the bug is probably there. pytest blames whichever test is " +
+			"running when the thread dies" + trend
 	}
 	if sameTest(c.Test, c.ThreadOwner) {
 		return "thread exception", "every failure was an exception in a background thread this test starts itself (" +

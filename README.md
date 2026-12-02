@@ -10,6 +10,21 @@ are flaky, the likely cause, and the smallest command that reproduces each one.
 
 Supports pytest for now.
 
+## Highlights
+
+- Fixes sent upstream for flaky tests it found: [webssh#423](https://github.com/huashengdun/webssh/pull/423),
+  [ipykernel#1608](https://github.com/ipython/ipykernel/pull/1608), and
+  [ipykernel#1611](https://github.com/ipython/ipykernel/pull/1611), a race in ipykernel's own
+  heartbeat thread
+- On [flaky-zoo](#flaky-zoo), tests flaky on purpose: 18/18 found, 0/15 stable tests wrongly
+  flagged, 17/18 causes right
+- On [webssh](#webssh), against the IDoFT dataset: 27/29 known flaky tests found, the polluting test
+  named for all 27, 0/60 other tests flagged
+- On [ipykernel](#ipykernel): 30 or so flaky tests traced back to one test, and down to 3 with the fix
+- Faster on real suites: sharing work between tests cut webssh's test executions by 68%, shorter
+  replays took an ipykernel run from 72 minutes to 42, and reading thread tracebacks cut polluter
+  probes by a quarter
+
 ## Example
 
 ```
@@ -146,6 +161,19 @@ and after:
 | Wall time | 53m to 1h14m | 32m |
 
 The 3 left each failed once and aren't related to the fix.
+
+Later runs on the same commit turned up two more things:
+
+- When `test_embed_kernel_func` fails, the thread it starts to stop the kernel (`trigger_stop`)
+  is never joined, so it raises about a second later in whatever test is running then. 15
+  different tests failed that way across one run. flakehunt now reads the thread's traceback and
+  names `test_embed_kernel_func` for all of them (see [Design notes](#design-notes)). #1608 joins
+  the thread, which fixes those too.
+- A few `test_curve` tests failed on teardown with `zmq.error.ContextTerminated` from ipykernel's
+  heartbeat thread. That one is a race in ipykernel itself, not the tests: if the kernel closes
+  while the heartbeat thread is still binding its socket, the thread crashes. flakehunt pointed at
+  `ipykernel/heartbeat.py`, and I sent a fix with two regression tests:
+  [ipython/ipykernel#1611](https://github.com/ipython/ipykernel/pull/1611).
 
 ## Install
 
@@ -353,10 +381,26 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
   without knowing whose thread it was. flakehunt only kept the first line of each error, but the
   junit file already had the whole traceback, including the line in the project where the thread's
   code is. Now it keeps that, and looks the line up with Python's `ast` module in the image (so it
-  always matches the code that ran) to find which test it's in. Victims of the same thread now get
-  the same label (`test_embed_kernel_reentrant` and `test_embed_kernel_namespace` used to get
+  always matches the code that ran) to find which test it's in. It turned out to be
+  `test_embed_kernel_func`'s thread, not `test_start_app`'s own. Every victim of that thread now
+  gets the same label (`test_embed_kernel_reentrant` and `test_embed_kernel_namespace` used to get
   different ones from the same evidence), and their polluter searches are skipped, since they were
-  only guessing at what the traceback says directly.
+  only guessing at what the traceback says directly. A thread running the project's own code, like
+  ipykernel's heartbeat, has no test to name, so the label says where its code is instead.
+  Getting this to work on real output took two more fixes the unit tests didn't catch. ipykernel's
+  tests turn on pytest's colours, and since the escape character isn't allowed in xml, pytest's
+  junit writer turns each one into the text `#x1B`, which broke the matching and made up over a third of
+  every traceback. And pytest sometimes prints a frame as just `tests/test_embed_kernel.py:207: `
+  with nothing after it. Same ipykernel commit, before and after:
+
+  | | Run 41 | Run 44 |
+  |---|---|---|
+  | Flaky tests | 31 | 35 |
+  | Thread victims with the test that started the thread named | 0 | 15 |
+  | Polluter probes | 98 | 72 |
+  | Polluter search time | 9m21s | 5m44s |
+  | Wall time | 39m29s | 36m39s |
+
 - **Skips count as passes.** ipykernel's `test_pylab` skips itself when matplotlib isn't
   installed, but its fixture runs first. In runs where `test_embed_kernel_func` broke the
   in-process kernel, the fixture failed before the test got to its skip. flakehunt used to drop
@@ -397,8 +441,8 @@ benchmarks/         open source suites from IDoFT, with Dockerfiles and expected
 - Error messages and tracebacks are only saved from the versions that added them, so older runs
   show fewer details.
 - Finding which test started a thread only works when the thread's code is in a test function.
-  A thread started from a fixture or from the project's own code (like ipykernel's heartbeat) gets
-  the plain thread exception label.
+  For a thread running the project's own code it can only say where that code is, and a thread
+  started from a fixture gets the plain thread exception label.
 - A test that fails on its own with any seed is labelled as needing setup from an earlier test, but
   there's no search for which test sets it up, or for something else that also breaks it.
 - Tests with no sign of a CPU or network effect after 2 focus batches stop being focused. That saves
@@ -468,13 +512,17 @@ the builds need a C compiler.
 ## Status
 
 Done: detection, cause analysis, hang detection, polluter search, network faults, adaptive
-sampling, error messages, markdown reports, scoring, CI, releases, webssh scored against IDoFT,
-and new flaky tests found and fixed in ipykernel.
+sampling, error messages and tracebacks, finding which test started a leaked thread, markdown
+reports, scoring, CI, releases, webssh scored against IDoFT, and new flaky tests found and fixed in
+ipykernel.
 
-Next: running trials across machines on Kubernetes.
+Next: making runs faster on one machine, by starting the slowest trials first and letting
+replays start while detection is still running.
 
 Upstream:
 - [huashengdun/webssh#423](https://github.com/huashengdun/webssh/pull/423) fixes the
   order-dependent tests flakehunt found in webssh.
 - [ipython/ipykernel#1608](https://github.com/ipython/ipykernel/pull/1608) fixes the event loop
   dependency and singleton leaks flakehunt found in ipykernel.
+- [ipython/ipykernel#1611](https://github.com/ipython/ipykernel/pull/1611) fixes the heartbeat
+  thread crashing when the kernel closes while it's starting.

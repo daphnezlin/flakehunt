@@ -405,6 +405,30 @@ func TestThreadSource(t *testing.T) {
 		t.Error("should be explained")
 	}
 
+	// like ipykernel's heartbeat: a thread running the project's own code,
+	// so no test owns it, but the traceback says where its code is
+	heartbeat := func(origin string) runner.TestOutcome {
+		o := thread("")
+		o.Message = "pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Heartbeat"
+		o.ThreadFunc, o.ThreadOrigin = "Heartbeat", origin
+		return o
+	}
+	c = analyze(heartbeat("ipykernel/heartbeat.py:117"), heartbeat("ipykernel/heartbeat.py:117"))
+	if c.Label != "thread exception" || !c.ThreadExplained() ||
+		!strings.Contains(c.Detail, "project's own code (Heartbeat at ipykernel/heartbeat.py:117)") {
+		t.Errorf("project thread: %s: %s", c.Label, c.Detail)
+	}
+	// a test file with no owner means the owner lookup failed, not project code
+	for name, outcomes := range map[string][]runner.TestOutcome{
+		"in a test file": {heartbeat("tests/test_x.py:3"), heartbeat("tests/test_x.py:3")},
+		"two places":     {heartbeat("ipykernel/heartbeat.py:117"), heartbeat("ipykernel/iostream.py:40")},
+		"no origin":      {heartbeat(""), heartbeat("")},
+	} {
+		if c := analyze(outcomes...); c.ThreadExplained() {
+			t.Errorf("%s: %s: %s", name, c.Label, c.Detail)
+		}
+	}
+
 	// threads from two different tests, or one that couldn't be placed: the
 	// traceback doesn't settle it, so the old rules apply
 	for name, outcomes := range map[string][]runner.TestOutcome{

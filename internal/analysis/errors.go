@@ -75,12 +75,54 @@ func (s *TestStats) addThread(o runner.TestOutcome) {
 		s.threadOwners = map[string]int{}
 	}
 	s.threadOwners[o.ThreadOwner]++
+	if o.ThreadOwner == "" {
+		if s.threadCode == nil {
+			s.threadCode = map[string]int{}
+		}
+		s.threadCode[where(o)]++
+	}
 	if o.ThreadOwner != "" && s.threadWhere == "" {
 		s.threadWhere = o.ThreadOrigin
 		if o.ThreadFunc != "" {
 			s.threadWhere = o.ThreadFunc + " at " + o.ThreadOrigin
 		}
 	}
+}
+
+// where is "Heartbeat at ipykernel/heartbeat.py:117", or "" if the
+// traceback didn't say.
+func where(o runner.TestOutcome) string {
+	if o.ThreadOrigin == "" || o.ThreadFunc == "" {
+		return o.ThreadOrigin
+	}
+	return o.ThreadFunc + " at " + o.ThreadOrigin
+}
+
+// ThreadCode is where the code is for a thread no test owns, when every one
+// of this test's thread failures was that same thread running the project's
+// own code, like ipykernel's heartbeat thread at ipykernel/heartbeat.py:117.
+// The bug is in that code, not in a test. "" if the threads were a test's,
+// differ, or the traceback didn't say, or if the code is in a test file
+// (then it's a test's thread whose owner couldn't be looked up).
+func (s TestStats) ThreadCode() string {
+	if len(s.threadCode) != 1 || len(s.threadOwners) != 1 {
+		return ""
+	}
+	for w := range s.threadCode {
+		if w == "" || inTests(w) {
+			return ""
+		}
+		return w
+	}
+	return ""
+}
+
+// inTests guesses whether code is in a test file from its path.
+func inTests(where string) bool {
+	path := where[strings.LastIndex(where, " ")+1:]
+	base := path[strings.LastIndex(path, "/")+1:]
+	return strings.HasPrefix(path, "tests/") || strings.Contains(path, "/tests/") || strings.HasPrefix(path, "test/") ||
+		strings.HasPrefix(base, "test_") || strings.Contains(base, "_test.py") || strings.HasPrefix(base, "conftest.py")
 }
 
 // ThreadSource is the test that started the background thread behind every
