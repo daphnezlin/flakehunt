@@ -2,7 +2,13 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -135,6 +141,9 @@ func TestKubeRunTrial(t *testing.T) {
 	if len(c.Env) != 1 || c.Env[0].Name != "FOO" || c.Env[0].Value != "bar" {
 		t.Errorf("env %v", c.Env)
 	}
+	if c.ImagePullPolicy != corev1.PullIfNotPresent {
+		t.Errorf("pull policy %q", c.ImagePullPolicy)
+	}
 	if pod.Spec.RestartPolicy != corev1.RestartPolicyNever || *pod.Spec.ActiveDeadlineSeconds != 300 {
 		t.Errorf("spec %+v", pod.Spec)
 	}
@@ -167,7 +176,9 @@ func TestKubePodProblems(t *testing.T) {
 		timedOut bool
 		err      string
 	}{
-		{name: "past its deadline", status: failed("DeadlineExceeded", "Pod was active on the node longer than the specified deadline"),
+		{name: "past its deadline", status: failed("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
+			corev1.ContainerStatus{Name: testsContainer, State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}}}),
 			timedOut: true},
 		{name: "out of memory", status: failed("", "", corev1.ContainerStatus{State: corev1.ContainerState{
 			Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}),
@@ -175,9 +186,9 @@ func TestKubePodProblems(t *testing.T) {
 		{name: "evicted", status: failed("Evicted", "The node was low on resource: ephemeral-storage."),
 			err: "pod failed (Evicted: The node was low on resource"},
 		{name: "image won't pull", status: corev1.PodStatus{Phase: corev1.PodPending,
-			ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
+			ContainerStatuses: []corev1.ContainerStatus{{Name: testsContainer, State: corev1.ContainerState{
 				Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "Back-off pulling image"}}}}},
-			err: "pod can't start (ImagePullBackOff)"},
+			err: "pod can't start (ImagePullBackOff in tests)"},
 		{name: "pytest crashed", status: done(),
 			logs: junitStart + "\n" + junitEnd + "\nImportError: No module named 'pytest_randomly'\n",
 			err:  "no results file (did pytest crash?): ImportError: No module named 'pytest_randomly'"},
@@ -281,5 +292,193 @@ func TestSplitLogs(t *testing.T) {
 	}
 	if _, _, ok := splitLogs([]byte("exec format error\n")); ok {
 		t.Error("ok without markers")
+	}
+}
+
+func zooService(proxy bool) *ServiceConfig {
+	return &ServiceConfig{Image: "flaky-zoo", Cmd: []string{"python", "-m", "http.server", "8000"}, Port: 8000,
+		Health: "python -c 'import urllib.request'", Env: []string{"ZOO_API_URL=http://{addr}"}, Proxy: proxy}
+}
+
+func envMap(c corev1.Container) map[string]string {
+	m := map[string]string{}
+	for _, e := range c.Env {
+		m[e.Name] = e.Value
+	}
+	return m
+}
+
+func TestKubeService(t *testing.T) {
+	cases := []struct {
+		name      string
+		proxy     bool
+		latency   int
+		addr      string
+		toxiproxy bool
+	}{
+		// a run with no latency levels talks to the service directly, like the project's CI
+		{name: "no proxy", addr: "http://localhost:8000"},
+		// a run that adds latency puts toxiproxy in every trial, even ones with none added
+		{name: "proxy, no latency", proxy: true, addr: "http://localhost:8666", toxiproxy: true},
+		{name: "latency", proxy: true, latency: 150, addr: "http://localhost:8666", toxiproxy: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r, fc := newFakeCluster(t, func(string, int) corev1.PodStatus { return done() },
+				func(string) string { return trialLogs(twoTests) },
+				KubeConfig{Service: zooService(c.proxy), ToxiproxyImage: "toxiproxy:2.13.0"})
+			if res := r.Run(context.Background(), Trial{ID: 1, LatencyMS: c.latency, CPUs: 0.5}); res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			pod := fc.created[0]
+			init := pod.Spec.InitContainers
+			if len(init) == 0 || init[0].Name != "service" || init[0].Image != "flaky-zoo" ||
+				strings.Join(init[0].Args, " ") != "python -m http.server 8000" {
+				t.Fatalf("service sidecar %+v", init)
+			}
+			// native sidecars: init containers that keep running, and the
+			// tests wait for their startup probes
+			if *init[0].RestartPolicy != corev1.ContainerRestartPolicyAlways ||
+				strings.Join(init[0].StartupProbe.Exec.Command, " ") != "sh -c python -c 'import urllib.request'" {
+				t.Errorf("service sidecar %+v", init[0])
+			}
+			// only the tests are cpu limited
+			if len(init[0].Resources.Limits) != 0 || pod.Spec.Containers[0].Resources.Limits.Cpu().String() != "500m" {
+				t.Errorf("resources")
+			}
+			if got := len(init) == 2; got != c.toxiproxy {
+				t.Fatalf("toxiproxy sidecar: %v", init)
+			}
+			env := envMap(pod.Spec.Containers[0])
+			if env["ZOO_API_URL"] != c.addr {
+				t.Errorf("ZOO_API_URL %q, want %q", env["ZOO_API_URL"], c.addr)
+			}
+			if c.toxiproxy {
+				if init[1].Image != "toxiproxy:2.13.0" || init[1].StartupProbe.HTTPGet.Port.IntValue() != 8474 {
+					t.Errorf("toxiproxy sidecar %+v", init[1])
+				}
+				if env["FLAKEHUNT_UPSTREAM"] != "localhost:8000" || env["FLAKEHUNT_LATENCY"] != fmt.Sprint(c.latency) ||
+					env["FLAKEHUNT_JITTER"] != fmt.Sprint(c.latency/2) || env["FLAKEHUNT_PROXY_SETUP"] == "" {
+					t.Errorf("proxy env %v", env)
+				}
+			} else if _, ok := env["FLAKEHUNT_UPSTREAM"]; ok {
+				t.Errorf("proxy env without a proxy: %v", env)
+			}
+		})
+	}
+}
+
+// problems with the service show up as the cluster's, never as a timeout
+// or a test failure
+func TestKubeServiceProblems(t *testing.T) {
+	cases := []struct {
+		name   string
+		status corev1.PodStatus
+		logs   string
+		err    string
+	}{
+		{name: "never ready", err: "never became ready", status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "DeadlineExceeded",
+			ContainerStatuses: []corev1.ContainerStatus{{Name: testsContainer, State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}}}},
+		{name: "keeps crashing", err: "service keeps crashing", status: corev1.PodStatus{Phase: corev1.PodPending,
+			InitContainerStatuses: []corev1.ContainerStatus{{Name: "service", State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "back-off 10s"}}}}}},
+		{name: "proxy setup", err: "toxiproxy setup failed: <urlopen error [Errno 111] Connection refused>", status: done(),
+			logs: setupFailedMark + " <urlopen error [Errno 111] Connection refused>\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r, _ := newFakeCluster(t, func(string, int) corev1.PodStatus { return c.status },
+				func(string) string { return c.logs }, KubeConfig{Service: zooService(true)})
+			res := r.Run(context.Background(), Trial{ID: 1})
+			if res.TimedOut || res.Err == nil || !strings.Contains(res.Err.Error(), c.err) {
+				t.Errorf("timed out %v, err %v, want %q", res.TimedOut, res.Err, c.err)
+			}
+		})
+	}
+}
+
+// a test that's slow once it's running is still a timeout
+func TestKubeTimeoutAfterStart(t *testing.T) {
+	r, _ := newFakeCluster(t, func(string, int) corev1.PodStatus {
+		return corev1.PodStatus{Phase: corev1.PodFailed, Reason: "DeadlineExceeded",
+			ContainerStatuses: []corev1.ContainerStatus{{Name: testsContainer, State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 137}}}}}
+	}, func(string) string { return "" }, KubeConfig{Service: zooService(true)})
+	if res := r.Run(context.Background(), Trial{ID: 1}); !res.TimedOut || res.Err != nil {
+		t.Errorf("timed out %v, err %v", res.TimedOut, res.Err)
+	}
+}
+
+func TestKubeServicePortClash(t *testing.T) {
+	svc := zooService(true)
+	svc.Port = 8474
+	if _, err := newKubeRunner(fake.NewClientset(), KubeConfig{Service: svc}); err == nil {
+		t.Error("no error")
+	}
+}
+
+// runs proxySetup with python against a fake toxiproxy and checks it sends
+// what the docker runner's toxiproxy client sends
+func TestProxySetupScript(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3")
+	}
+	var mu sync.Mutex
+	var reqs []string
+	got := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string{}, reqs...)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		b, _ := io.ReadAll(req.Body)
+		var body map[string]any
+		if err := json.Unmarshal(b, &body); err != nil {
+			t.Errorf("%s: %v", req.URL.Path, err)
+		}
+		norm, _ := json.Marshal(body) // sorted keys
+		mu.Lock()
+		reqs = append(reqs, req.Method+" "+req.URL.Path+" "+string(norm))
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+
+	run := func(latency int) error {
+		cmd := exec.Command(py, "-c", proxySetup)
+		cmd.Env = append(os.Environ(), "FLAKEHUNT_TOXIPROXY="+srv.URL, "FLAKEHUNT_UPSTREAM=localhost:8000",
+			fmt.Sprintf("FLAKEHUNT_LATENCY=%d", latency), fmt.Sprintf("FLAKEHUNT_JITTER=%d", Jitter(latency)))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%v: %s", err, out)
+		}
+		return nil
+	}
+	if err := run(150); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`POST /proxies {"enabled":true,"listen":"0.0.0.0:8666","name":"service","upstream":"localhost:8000"}`,
+		`POST /proxies/service/toxics {"attributes":{"jitter":75,"latency":150},"name":"latency","stream":"downstream","toxicity":1,"type":"latency"}`,
+	}
+	if strings.Join(got(), "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got(), "\n"), strings.Join(want, "\n"))
+	}
+
+	// no latency: the proxy, but no toxic
+	if err := run(0); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(got()); n != 3 {
+		t.Errorf("%d requests, want 3", n)
+	}
+
+	// toxiproxy not there: the error setupFailed looks for
+	srv.Close()
+	err = run(0)
+	if err == nil || !strings.Contains(err.Error(), setupFailedMark) {
+		t.Errorf("err %v", err)
 	}
 }

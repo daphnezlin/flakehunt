@@ -517,7 +517,7 @@ reports, scoring, CI, releases, webssh scored against IDoFT, and new flaky tests
 ipykernel.
 
 In progress: running trials as pods on a Kubernetes cluster (`--runner k8s`), so a run can use
-more machines than one. It works for suites without a service so far.
+more machines than one. A service and toxiproxy run as sidecars in each trial's pod.
 
 Upstream:
 - [huashengdun/webssh#423](https://github.com/huashengdun/webssh/pull/423) fixes the

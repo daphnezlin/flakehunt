@@ -101,10 +101,8 @@ func runCmd() *cobra.Command {
 					return err
 				}
 			case "k8s":
-				if service != nil {
-					return fmt.Errorf("--service-image doesn't work with --runner k8s yet")
-				}
 				kube.Image, kube.Env, kube.Timeout, kube.TestTimeout = image, env, timeout, testTO
+				kube.Service, kube.ToxiproxyImage = service, toxiImage
 				kr, err := runner.NewKubeRunner(kube)
 				if err != nil {
 					return err

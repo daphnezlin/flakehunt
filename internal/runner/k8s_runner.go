@@ -42,6 +42,9 @@ type KubeRunner struct {
 	run         string            // labels every pod this flakehunt started, for cleanup
 	poll        time.Duration
 
+	service   *ServiceConfig // nil = no service, see servicePod
+	toxiproxy string         // image
+
 	// fetches a finished pod's logs. Swapped out in tests, since the fake
 	// clientset only ever returns "fake logs"
 	logs func(ctx context.Context, pod string) ([]byte, error)
@@ -63,23 +66,30 @@ type KubeConfig struct {
 	// cpu each trial with no limit asks the scheduler for. Without one, a
 	// node could get more no-limit pods than it has cores
 	CPURequest string
+
+	Service        *ServiceConfig // nil = no service
+	ToxiproxyImage string
 }
 
 // Labels on every pod flakehunt makes. podRun says which flakehunt process
 // made it, so cleanup can find leftovers.
 const (
-	podLabel   = "flakehunt"
-	podRun     = "flakehunt-run"
-	podTrial   = "flakehunt-trial"
-	junitStart = "===flakehunt junit start==="
-	junitEnd   = "===flakehunt junit end==="
-	podJUnit   = "/tmp/flakehunt-junit.xml"
+	testsContainer = "tests"
+	podLabel       = "flakehunt"
+	podRun         = "flakehunt-run"
+	podTrial       = "flakehunt-trial"
+	junitStart     = "===flakehunt junit start==="
+	junitEnd       = "===flakehunt junit end==="
+	podJUnit       = "/tmp/flakehunt-junit.xml"
 )
 
 // podScript runs the command it's given ("$@", so node ids with brackets
 // don't need quoting), then prints the junit file and the end of pytest's
 // output, and always exits 0 (see KubeRunner).
-const podScript = `"$@" > /tmp/flakehunt-pytest.txt 2>&1
+const podScript = `if [ -n "$FLAKEHUNT_UPSTREAM" ]; then
+  "$(command -v python3 || command -v python)" -c "$FLAKEHUNT_PROXY_SETUP" || exit 0
+fi
+"$@" > /tmp/flakehunt-pytest.txt 2>&1
 echo "` + junitStart + `"
 cat ` + podJUnit + ` 2>/dev/null
 echo "` + junitEnd + `"
@@ -112,7 +122,11 @@ func NewKubeRunner(cfg KubeConfig) (*KubeRunner, error) {
 
 func newKubeRunner(cs kubernetes.Interface, cfg KubeConfig) (*KubeRunner, error) {
 	r := &KubeRunner{cs: cs, ns: cfg.Namespace, image: cfg.Image, timeout: cfg.Timeout, testTimeout: cfg.TestTimeout,
-		poll: time.Second}
+		poll: time.Second, service: cfg.Service, toxiproxy: cfg.ToxiproxyImage}
+	if s := cfg.Service; s != nil && (s.Port == proxyPort || s.Port == toxiproxyAPIPort) {
+		// they all share the pod's network
+		return nil, fmt.Errorf("the service can't use port %d with --runner k8s, toxiproxy needs it", s.Port)
+	}
 	if r.ns == "" {
 		r.ns = "default"
 	}
@@ -133,16 +147,21 @@ func newKubeRunner(cs kubernetes.Interface, cfg KubeConfig) (*KubeRunner, error)
 	}
 	r.run = hex.EncodeToString(b)
 	r.logs = func(ctx context.Context, pod string) ([]byte, error) {
-		return r.cs.CoreV1().Pods(r.ns).GetLogs(pod, &corev1.PodLogOptions{}).DoRaw(ctx)
+		return r.cs.CoreV1().Pods(r.ns).GetLogs(pod, &corev1.PodLogOptions{Container: testsContainer}).DoRaw(ctx)
 	}
 	return r, nil
 }
 
 func (r *KubeRunner) Run(ctx context.Context, t Trial) TrialResult {
 	res := TrialResult{Trial: t}
-	cmd := append([]string{"sh", "-c", podScript, "sh"}, PytestArgs(t, podJUnit, r.testTimeout)...)
-	out, err := r.runPod(ctx, fmt.Sprintf("flakehunt-%s-%d", r.run, t.ID), cmd, cpuLimits(t.CPUs, r.cpuRequest),
-		map[string]string{podTrial: fmt.Sprint(t.ID)})
+	pod := r.pod(fmt.Sprintf("flakehunt-%s-%d", r.run, t.ID),
+		append([]string{"sh", "-c", podScript, "sh"}, PytestArgs(t, podJUnit, r.testTimeout)...))
+	pod.Labels[podTrial] = fmt.Sprint(t.ID)
+	pod.Spec.Containers[0].Resources = cpuLimits(t.CPUs, r.cpuRequest)
+	if r.service != nil {
+		r.addService(pod, t)
+	}
+	out, err := r.runPod(ctx, pod)
 	res.Node = out.node
 	switch {
 	case out.timedOut:
@@ -153,6 +172,10 @@ func (r *KubeRunner) Run(ctx context.Context, t Trial) TrialResult {
 		return res
 	}
 
+	if msg, failed := setupFailed(out.logs); failed {
+		res.Err = errors.New(msg)
+		return res
+	}
 	junit, tail, ok := splitLogs(out.logs)
 	if !ok || len(bytes.TrimSpace(junit)) == 0 {
 		res.Err = fmt.Errorf("no results file (did pytest crash?): %s", lastLines(tail, 5))
@@ -186,6 +209,27 @@ type podResult struct {
 	timedOut bool
 }
 
+// pod is the spec for a pod running cmd in the project's image. Callers add
+// to it (resources, labels, a service) before runPod.
+func (r *KubeRunner) pod(name string, cmd []string) *corev1.Pod {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{podLabel: "1", podRun: r.run}},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			// trials don't talk to the cluster
+			AutomountServiceAccountToken: ptr(false),
+			Containers: []corev1.Container{{
+				Name: testsContainer, Image: r.image, Command: cmd, Env: append([]corev1.EnvVar{}, r.env...),
+				ImagePullPolicy: pullPolicy,
+			}},
+		},
+	}
+	if r.timeout > 0 {
+		pod.Spec.ActiveDeadlineSeconds = ptr(int64(math.Ceil(r.timeout.Seconds())))
+	}
+	return pod
+}
+
 // runPod starts a pod, waits for it to finish and returns its logs. The pod
 // is deleted afterwards, whatever happened.
 //
@@ -193,27 +237,9 @@ type podResult struct {
 // workers than the cluster has room for, pods queue up, and a trial that
 // waited 10 minutes for a node didn't hang. The timeout is the pod's
 // activeDeadlineSeconds, which kubernetes counts from when the pod starts.
-func (r *KubeRunner) runPod(ctx context.Context, name string, cmd []string, res corev1.ResourceRequirements,
-	extra map[string]string) (podResult, error) {
+func (r *KubeRunner) runPod(ctx context.Context, pod *corev1.Pod) (podResult, error) {
 	var out podResult
-	labels := map[string]string{podLabel: "1", podRun: r.run}
-	for k, v := range extra {
-		labels[k] = v
-	}
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
-		Spec: corev1.PodSpec{
-			RestartPolicy: corev1.RestartPolicyNever,
-			// trials don't talk to the cluster
-			AutomountServiceAccountToken: ptr(false),
-			Containers: []corev1.Container{{
-				Name: "tests", Image: r.image, Command: cmd, Env: r.env, Resources: res,
-			}},
-		},
-	}
-	if r.timeout > 0 {
-		pod.Spec.ActiveDeadlineSeconds = ptr(int64(math.Ceil(r.timeout.Seconds())))
-	}
+	name := pod.Name
 	pods := r.cs.CoreV1().Pods(r.ns)
 	if _, err := pods.Create(ctx, pod, metav1.CreateOptions{}); err != nil {
 		return out, fmt.Errorf("create pod: %w", err)
@@ -241,6 +267,11 @@ func (r *KubeRunner) runPod(ctx context.Context, name string, cmd []string, res 
 			return out, nil
 		case corev1.PodFailed:
 			if p.Status.Reason == "DeadlineExceeded" {
+				if !testsStarted(p) {
+					// the clock started before the service was ready, so
+					// this isn't a hung test
+					return out, errors.New("the service or toxiproxy never became ready")
+				}
 				out.timedOut = true
 				return out, nil
 			}
@@ -279,7 +310,7 @@ func podFailure(p *corev1.Pod) error {
 // stuckPending is an error when a pending pod is never going to start, like
 // when its image can't be pulled. Waiting for a free node is fine.
 func stuckPending(p *corev1.Pod) error {
-	for _, c := range p.Status.ContainerStatuses {
+	for _, c := range append(p.Status.InitContainerStatuses, p.Status.ContainerStatuses...) {
 		w := c.State.Waiting
 		if w == nil {
 			continue
@@ -287,7 +318,10 @@ func stuckPending(p *corev1.Pod) error {
 		switch w.Reason {
 		case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError",
 			"CreateContainerError":
-			return fmt.Errorf("pod can't start (%s): %s", w.Reason, w.Message)
+			return fmt.Errorf("pod can't start (%s in %s): %s", w.Reason, c.Name, w.Message)
+		case "CrashLoopBackOff":
+			// a sidecar that keeps exiting: the service is broken, not the tests
+			return fmt.Errorf("%s keeps crashing: %s", c.Name, w.Message)
 		}
 	}
 	return nil
@@ -320,7 +354,7 @@ func lastLines(b []byte, n int) string {
 // lookupOwners runs findOwners in its own small pod, see ownerCache.
 func (r *KubeRunner) lookupOwners(ctx context.Context, locs []string) (map[string]string, error) {
 	name := fmt.Sprintf("flakehunt-%s-owners-%d", r.run, r.pods.Add(1))
-	out, err := r.runPod(ctx, name, findOwnersCmd("/dev/stdout", locs), corev1.ResourceRequirements{}, nil)
+	out, err := r.runPod(ctx, r.pod(name, findOwnersCmd("/dev/stdout", locs)))
 	if err == nil && out.timedOut {
 		err = errors.New("timed out")
 	}
@@ -351,3 +385,9 @@ func (r *KubeRunner) Cleanup(ctx context.Context) (int, error) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// pullPolicy uses an image the node already has, and pulls it otherwise.
+// Kubernetes' default for an image with no tag or :latest is to always pull,
+// which fails for an image that was only loaded into the cluster (like with
+// `kind load docker-image`), and slows every trial down for one that wasn't.
+const pullPolicy = corev1.PullIfNotPresent
