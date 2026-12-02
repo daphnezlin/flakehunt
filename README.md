@@ -516,8 +516,8 @@ sampling, error messages and tracebacks, finding which test started a leaked thr
 reports, scoring, CI, releases, webssh scored against IDoFT, and new flaky tests found and fixed in
 ipykernel.
 
-Next: making runs faster on one machine, by starting the slowest trials first and letting
-replays start while detection is still running.
+In progress: running trials as pods on a Kubernetes cluster (`--runner k8s`), so a run can use
+more machines than one. It works for suites without a service so far.
 
 Upstream:
 - [huashengdun/webssh#423](https://github.com/huashengdun/webssh/pull/423) fixes the

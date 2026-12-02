@@ -1,8 +1,12 @@
 package runner
 
 import (
+	"context"
+	"fmt"
+	"os"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // maxTraceback keeps one huge failure from bloating the db. The start of a
@@ -130,3 +134,57 @@ for loc in sys.argv[2:]:
                 out[loc] = module + ("." + cls if cls else "") + "::" + n.name
 json.dump(out, open(sys.argv[1], "w"))
 `
+
+// findOwnersCmd runs findOwners in the project's image, writing its answer to
+// out. Some images only have python3, some only python.
+func findOwnersCmd(out string, locs []string) []string {
+	// stderr goes nowhere so warnings can't get mixed into the answer when
+	// it's read from a pod's logs
+	return append([]string{"sh", "-c", `exec 2>/dev/null; exec "$(command -v python3 || command -v python)" -c "$0" "$@"`,
+		findOwners, out}, locs...)
+}
+
+// ownerCache remembers which test each thread origin is in
+// ("tests/x.py:208" -> test name) for a whole run, shared by every worker, so
+// the project's source only gets read the first time a line shows up.
+type ownerCache struct{ m sync.Map }
+
+// fill sets ThreadOwner on every thread failure whose origin it can place in
+// a test, calling lookup for the origins it hasn't seen yet. Not finding an
+// owner isn't an error: the failure just gets reported without one.
+func (c *ownerCache) fill(ctx context.Context, tests []TestOutcome,
+	lookup func(ctx context.Context, locs []string) (map[string]string, error)) {
+	var missing []string
+	for _, t := range tests {
+		if t.ThreadOrigin == "" {
+			continue
+		}
+		if _, ok := c.m.Load(t.ThreadOrigin); !ok && !contains(missing, t.ThreadOrigin) {
+			missing = append(missing, t.ThreadOrigin)
+		}
+	}
+	if len(missing) > 0 {
+		found, err := lookup(ctx, missing)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: couldn't look up which test started a thread: %v\n", err)
+			return // try again next time it shows up
+		}
+		for _, loc := range missing {
+			c.m.Store(loc, found[loc]) // "" when it's not in a test, so we don't look again
+		}
+	}
+	for i := range tests {
+		if owner, ok := c.m.Load(tests[i].ThreadOrigin); ok {
+			tests[i].ThreadOwner = owner.(string)
+		}
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

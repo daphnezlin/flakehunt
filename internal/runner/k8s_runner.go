@@ -1,0 +1,353 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+// KubeRunner runs each trial in its own pod on a Kubernetes cluster, so a
+// run can use more machines than one laptop has. The cluster is just a pool
+// of machines: everything that decides what to run and what the results
+// mean stays in flakehunt, same as with docker.
+//
+// A trial's pod runs pytest, then prints the junit file to its logs between
+// two marker lines, and exits 0 either way. So a pod that comes back Failed
+// is always the cluster's problem (evicted, out of memory, past its
+// deadline), never a test failing, and the two can't get mixed up.
+type KubeRunner struct {
+	cs          kubernetes.Interface
+	ns          string
+	image       string
+	env         []corev1.EnvVar
+	timeout     time.Duration // pytest's time in the pod, not time waiting for a node
+	testTimeout time.Duration
+	cpuRequest  resource.Quantity // for trials with no cpu limit
+	run         string            // labels every pod this flakehunt started, for cleanup
+	poll        time.Duration
+
+	// fetches a finished pod's logs. Swapped out in tests, since the fake
+	// clientset only ever returns "fake logs"
+	logs func(ctx context.Context, pod string) ([]byte, error)
+
+	owners ownerCache
+	pods   atomic.Int64 // numbers pods that aren't trials, like owner lookups
+}
+
+// KubeConfig is what NewKubeRunner needs. Kubeconfig and Context pick the
+// cluster the same way kubectl does, "" for the defaults.
+type KubeConfig struct {
+	Kubeconfig  string
+	Context     string
+	Namespace   string // "" = the context's namespace
+	Image       string
+	Env         []string // KEY=VALUE
+	Timeout     time.Duration
+	TestTimeout time.Duration
+	// cpu each trial with no limit asks the scheduler for. Without one, a
+	// node could get more no-limit pods than it has cores
+	CPURequest string
+}
+
+// Labels on every pod flakehunt makes. podRun says which flakehunt process
+// made it, so cleanup can find leftovers.
+const (
+	podLabel   = "flakehunt"
+	podRun     = "flakehunt-run"
+	podTrial   = "flakehunt-trial"
+	junitStart = "===flakehunt junit start==="
+	junitEnd   = "===flakehunt junit end==="
+	podJUnit   = "/tmp/flakehunt-junit.xml"
+)
+
+// podScript runs the command it's given ("$@", so node ids with brackets
+// don't need quoting), then prints the junit file and the end of pytest's
+// output, and always exits 0 (see KubeRunner).
+const podScript = `"$@" > /tmp/flakehunt-pytest.txt 2>&1
+echo "` + junitStart + `"
+cat ` + podJUnit + ` 2>/dev/null
+echo "` + junitEnd + `"
+tail -n 20 /tmp/flakehunt-pytest.txt`
+
+func NewKubeRunner(cfg KubeConfig) (*KubeRunner, error) {
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	if cfg.Kubeconfig != "" {
+		rules.ExplicitPath = cfg.Kubeconfig
+	}
+	kc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: cfg.Context})
+	rc, err := kc.ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("load kubeconfig: %w", err)
+	}
+	// the defaults (5 requests a second) are for one kubectl, not dozens of
+	// workers each checking on their pod
+	rc.QPS, rc.Burst = 50, 100
+	cs, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		return nil, fmt.Errorf("connect to kubernetes: %w", err)
+	}
+	if cfg.Namespace == "" {
+		if cfg.Namespace, _, err = kc.Namespace(); err != nil {
+			return nil, err
+		}
+	}
+	return newKubeRunner(cs, cfg)
+}
+
+func newKubeRunner(cs kubernetes.Interface, cfg KubeConfig) (*KubeRunner, error) {
+	r := &KubeRunner{cs: cs, ns: cfg.Namespace, image: cfg.Image, timeout: cfg.Timeout, testTimeout: cfg.TestTimeout,
+		poll: time.Second}
+	if r.ns == "" {
+		r.ns = "default"
+	}
+	for _, kv := range cfg.Env {
+		k, v, _ := strings.Cut(kv, "=")
+		r.env = append(r.env, corev1.EnvVar{Name: k, Value: v})
+	}
+	if cfg.CPURequest != "" {
+		q, err := resource.ParseQuantity(cfg.CPURequest)
+		if err != nil {
+			return nil, fmt.Errorf("cpu request %q: %w", cfg.CPURequest, err)
+		}
+		r.cpuRequest = q
+	}
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	r.run = hex.EncodeToString(b)
+	r.logs = func(ctx context.Context, pod string) ([]byte, error) {
+		return r.cs.CoreV1().Pods(r.ns).GetLogs(pod, &corev1.PodLogOptions{}).DoRaw(ctx)
+	}
+	return r, nil
+}
+
+func (r *KubeRunner) Run(ctx context.Context, t Trial) TrialResult {
+	res := TrialResult{Trial: t}
+	cmd := append([]string{"sh", "-c", podScript, "sh"}, PytestArgs(t, podJUnit, r.testTimeout)...)
+	out, err := r.runPod(ctx, fmt.Sprintf("flakehunt-%s-%d", r.run, t.ID), cmd, cpuLimits(t.CPUs, r.cpuRequest),
+		map[string]string{podTrial: fmt.Sprint(t.ID)})
+	res.Node = out.node
+	switch {
+	case out.timedOut:
+		res.TimedOut = true
+		return res
+	case err != nil:
+		res.Err = err
+		return res
+	}
+
+	junit, tail, ok := splitLogs(out.logs)
+	if !ok || len(bytes.TrimSpace(junit)) == 0 {
+		res.Err = fmt.Errorf("no results file (did pytest crash?): %s", lastLines(tail, 5))
+		return res
+	}
+	res.Tests, res.Err = ParseJUnit(bytes.NewReader(junit))
+	if res.Err == nil {
+		r.owners.fill(ctx, res.Tests, r.lookupOwners)
+	}
+	return res
+}
+
+// cpuLimits turns a trial's cpu limit into the pod's. requests = limits, so
+// the scheduler only puts a pod where that cpu is actually free and the
+// limit means the same thing as docker's NanoCPUs (both are a cfs quota).
+func cpuLimits(cpus float64, noLimitRequest resource.Quantity) corev1.ResourceRequirements {
+	if cpus > 0 {
+		q := *resource.NewMilliQuantity(int64(math.Round(cpus*1000)), resource.DecimalSI)
+		list := corev1.ResourceList{corev1.ResourceCPU: q}
+		return corev1.ResourceRequirements{Limits: list, Requests: list}
+	}
+	if noLimitRequest.IsZero() {
+		return corev1.ResourceRequirements{}
+	}
+	return corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: noLimitRequest}}
+}
+
+type podResult struct {
+	logs     []byte
+	node     string
+	timedOut bool
+}
+
+// runPod starts a pod, waits for it to finish and returns its logs. The pod
+// is deleted afterwards, whatever happened.
+//
+// Time spent waiting for a node doesn't count towards the timeout: with more
+// workers than the cluster has room for, pods queue up, and a trial that
+// waited 10 minutes for a node didn't hang. The timeout is the pod's
+// activeDeadlineSeconds, which kubernetes counts from when the pod starts.
+func (r *KubeRunner) runPod(ctx context.Context, name string, cmd []string, res corev1.ResourceRequirements,
+	extra map[string]string) (podResult, error) {
+	var out podResult
+	labels := map[string]string{podLabel: "1", podRun: r.run}
+	for k, v := range extra {
+		labels[k] = v
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			// trials don't talk to the cluster
+			AutomountServiceAccountToken: ptr(false),
+			Containers: []corev1.Container{{
+				Name: "tests", Image: r.image, Command: cmd, Env: r.env, Resources: res,
+			}},
+		},
+	}
+	if r.timeout > 0 {
+		pod.Spec.ActiveDeadlineSeconds = ptr(int64(math.Ceil(r.timeout.Seconds())))
+	}
+	pods := r.cs.CoreV1().Pods(r.ns)
+	if _, err := pods.Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		return out, fmt.Errorf("create pod: %w", err)
+	}
+	// Background, so the pod still goes away when the run is cancelled
+	defer pods.Delete(context.Background(), name, metav1.DeleteOptions{GracePeriodSeconds: ptr(int64(0))})
+
+	for {
+		p, err := pods.Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case ctx.Err() != nil:
+			return out, ctx.Err()
+		case apierrors.IsNotFound(err):
+			return out, fmt.Errorf("pod %s disappeared (deleted, or its node went away)", name)
+		case err != nil:
+			return out, fmt.Errorf("check on pod: %w", err)
+		}
+		out.node = p.Spec.NodeName
+		switch p.Status.Phase {
+		case corev1.PodSucceeded:
+			out.logs, err = r.logs(ctx, name)
+			if err != nil {
+				return out, fmt.Errorf("read pod logs: %w", err)
+			}
+			return out, nil
+		case corev1.PodFailed:
+			if p.Status.Reason == "DeadlineExceeded" {
+				out.timedOut = true
+				return out, nil
+			}
+			return out, podFailure(p)
+		case corev1.PodPending:
+			if err := stuckPending(p); err != nil {
+				return out, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-time.After(r.poll):
+		}
+	}
+}
+
+// podFailure says why a pod failed. podScript always exits 0, so this is
+// the cluster's doing, not the tests'.
+func podFailure(p *corev1.Pod) error {
+	for _, c := range p.Status.ContainerStatuses {
+		if t := c.State.Terminated; t != nil && t.Reason == "OOMKilled" {
+			return errors.New("pod ran out of memory and was killed")
+		}
+	}
+	why := p.Status.Reason
+	if why == "" {
+		why = "unknown reason"
+	}
+	if p.Status.Message != "" {
+		why += ": " + p.Status.Message
+	}
+	return fmt.Errorf("pod failed (%s)", why)
+}
+
+// stuckPending is an error when a pending pod is never going to start, like
+// when its image can't be pulled. Waiting for a free node is fine.
+func stuckPending(p *corev1.Pod) error {
+	for _, c := range p.Status.ContainerStatuses {
+		w := c.State.Waiting
+		if w == nil {
+			continue
+		}
+		switch w.Reason {
+		case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError",
+			"CreateContainerError":
+			return fmt.Errorf("pod can't start (%s): %s", w.Reason, w.Message)
+		}
+	}
+	return nil
+}
+
+// splitLogs pulls the junit file out of a trial pod's logs (see podScript).
+// tail is pytest's last lines, for when there's no junit file.
+func splitLogs(logs []byte) (junit, tail []byte, ok bool) {
+	_, rest, ok := bytes.Cut(logs, []byte(junitStart+"\n"))
+	if !ok {
+		return nil, logs, false
+	}
+	junit, tail, ok = bytes.Cut(rest, []byte(junitEnd+"\n"))
+	if !ok {
+		// the end marker is the last thing before tail's output, so it can
+		// only be missing if the logs got cut short
+		return nil, rest, false
+	}
+	return junit, tail, true
+}
+
+func lastLines(b []byte, n int) string {
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, " / ")
+}
+
+// lookupOwners runs findOwners in its own small pod, see ownerCache.
+func (r *KubeRunner) lookupOwners(ctx context.Context, locs []string) (map[string]string, error) {
+	name := fmt.Sprintf("flakehunt-%s-owners-%d", r.run, r.pods.Add(1))
+	out, err := r.runPod(ctx, name, findOwnersCmd("/dev/stdout", locs), corev1.ResourceRequirements{}, nil)
+	if err == nil && out.timedOut {
+		err = errors.New("timed out")
+	}
+	if err != nil {
+		return nil, err
+	}
+	found := map[string]string{}
+	return found, json.NewDecoder(io.LimitReader(bytes.NewReader(out.logs), 1<<20)).Decode(&found)
+}
+
+// Cleanup deletes every pod this runner started that's still around, for
+// when a run is interrupted, and says how many there were.
+func (r *KubeRunner) Cleanup(ctx context.Context) (int, error) {
+	pods := r.cs.CoreV1().Pods(r.ns)
+	list, err := pods.List(ctx, metav1.ListOptions{LabelSelector: podRun + "=" + r.run})
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, p := range list.Items {
+		err := pods.Delete(ctx, p.Name, metav1.DeleteOptions{GracePeriodSeconds: ptr(int64(0))})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+func ptr[T any](v T) *T { return &v }

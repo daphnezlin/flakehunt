@@ -59,6 +59,8 @@ func runCmd() *cobra.Command {
 		env       []string
 		outDir    string
 		baseSeed  int64
+		kube      runner.KubeConfig
+		useRunner string
 	)
 
 	cmd := &cobra.Command{
@@ -92,9 +94,35 @@ func runCmd() *cobra.Command {
 				service.Proxy = runner.UsesProxy(latencies)
 			}
 
-			dr, err := runner.NewDockerRunner(ctx, image, outDir, env, workers, timeout, testTO, service, toxiImage)
-			if err != nil {
-				return err
+			var rn runner.Runner
+			switch useRunner {
+			case "docker":
+				if rn, err = runner.NewDockerRunner(ctx, image, outDir, env, workers, timeout, testTO, service, toxiImage); err != nil {
+					return err
+				}
+			case "k8s":
+				if service != nil {
+					return fmt.Errorf("--service-image doesn't work with --runner k8s yet")
+				}
+				kube.Image, kube.Env, kube.Timeout, kube.TestTimeout = image, env, timeout, testTO
+				kr, err := runner.NewKubeRunner(kube)
+				if err != nil {
+					return err
+				}
+				rn = kr
+				// pods delete themselves when their trial ends, but not if
+				// flakehunt is killed partway through one
+				defer func() {
+					cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					if n, err := kr.Cleanup(cctx); err != nil {
+						fmt.Fprintf(os.Stderr, "warning: couldn't delete leftover pods: %v\n", err)
+					} else if n > 0 {
+						fmt.Fprintf(os.Stderr, "deleted %d leftover pod(s)\n", n)
+					}
+				}()
+			default:
+				return fmt.Errorf("--runner must be docker or k8s, not %q", useRunner)
 			}
 
 			cfg := campaign.Config{
@@ -122,7 +150,7 @@ func runCmd() *cobra.Command {
 			start := time.Now()
 
 			// everything comes from one base seed so a whole run is reproducible
-			res, err := campaign.New(cfg, db, runID, dr).Run(ctx)
+			res, err := campaign.New(cfg, db, runID, rn).Run(ctx)
 			if err != nil {
 				return err
 			}
@@ -180,6 +208,11 @@ func runCmd() *cobra.Command {
 	f.StringArrayVar(&env, "env", nil, "env var for every trial, KEY=VALUE (repeatable)")
 	f.StringVar(&outDir, "out", "flakehunt-out", "folder for per-trial results")
 	f.Int64Var(&baseSeed, "seed", time.Now().UnixNano(), "base seed for the campaign")
+	f.StringVar(&useRunner, "runner", "docker", "where trials run: docker (this machine) or k8s (pods on a kubernetes cluster)")
+	f.StringVar(&kube.Kubeconfig, "kubeconfig", "", "kubeconfig file for --runner k8s (default: the same one kubectl uses)")
+	f.StringVar(&kube.Context, "kube-context", "", "kubeconfig context for --runner k8s (default: the current one)")
+	f.StringVar(&kube.Namespace, "namespace", "", "namespace for trial pods (default: the context's)")
+	f.StringVar(&kube.CPURequest, "pod-cpu-request", "1", "cpu each pod with no cpu limit asks for, so a node doesn't get more of them than it has cores")
 	_ = cmd.MarkFlagRequired("image")
 	return cmd
 }

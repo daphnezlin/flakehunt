@@ -10,41 +10,15 @@ import (
 	"github.com/docker/docker/api/types/container"
 )
 
-// fillThreadOwners sets ThreadOwner on every thread failure whose origin it
-// can place in a test. Lookups are cached for the whole run, so it only starts
-// a container the first time a line shows up. Not finding an owner isn't an
-// error: the failure just gets reported without one.
+// fillThreadOwners sets ThreadOwner on thread failures, see ownerCache.
 func (d *DockerRunner) fillThreadOwners(ctx context.Context, trialDir string, tests []TestOutcome) {
-	var missing []string
-	for _, t := range tests {
-		if t.ThreadOrigin == "" {
-			continue
-		}
-		if _, ok := d.owners.Load(t.ThreadOrigin); !ok && !contains(missing, t.ThreadOrigin) {
-			missing = append(missing, t.ThreadOrigin)
-		}
-	}
-	if len(missing) > 0 {
-		found, err := d.lookupOwners(ctx, trialDir, missing)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: couldn't look up which test started a thread: %v\n", err)
-			return // try again next time it shows up
-		}
-		for _, loc := range missing {
-			d.owners.Store(loc, found[loc]) // "" when it's not in a test, so we don't look again
-		}
-	}
-	for i := range tests {
-		if owner, ok := d.owners.Load(tests[i].ThreadOrigin); ok {
-			tests[i].ThreadOwner = owner.(string)
-		}
-	}
+	d.owners.fill(ctx, tests, func(ctx context.Context, locs []string) (map[string]string, error) {
+		return d.lookupOwners(ctx, trialDir, locs)
+	})
 }
 
 func (d *DockerRunner) lookupOwners(ctx context.Context, trialDir string, locs []string) (map[string]string, error) {
-	// some images only have python3, some only python
-	cmd := append([]string{"sh", "-c", `exec "$(command -v python3 || command -v python)" -c "$0" "$@"`,
-		findOwners, "/results/owners.json"}, locs...)
+	cmd := findOwnersCmd("/results/owners.json", locs)
 	created, err := d.cli.ContainerCreate(ctx,
 		&container.Config{Image: d.image, Cmd: cmd, Labels: labels},
 		&container.HostConfig{Binds: []string{trialDir + ":/results"}}, nil, nil, "")
@@ -67,13 +41,4 @@ func (d *DockerRunner) lookupOwners(ctx context.Context, trialDir string, locs [
 	}
 	found := map[string]string{}
 	return found, json.Unmarshal(b, &found)
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }

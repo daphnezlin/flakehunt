@@ -24,12 +24,14 @@ type Trial struct {
 type TrialResult struct {
 	Trial    Trial
 	CPUSet   string // cores the trial was pinned to, "" if not pinned
+	Node     string // kubernetes node the trial ran on, "" with docker
 	Tests    []TestOutcome
 	TimedOut bool
 	Err      error // infra problem, not a test failure
 }
 
-// Runner runs a trial. Docker for now, k8s later.
+// Runner runs a trial, in a docker container (DockerRunner) or a kubernetes
+// pod (KubeRunner).
 type Runner interface {
 	Run(ctx context.Context, t Trial) TrialResult
 }

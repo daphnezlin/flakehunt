@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
@@ -26,9 +25,7 @@ type DockerRunner struct {
 	service        *ServiceConfig // nil = no service, no network faults
 	toxiproxyImage string
 
-	// which test each thread origin is in ("tests/x.py:208" -> test name),
-	// shared by every worker. See fillThreadOwners
-	owners sync.Map
+	owners ownerCache // see fillThreadOwners
 }
 
 func NewDockerRunner(ctx context.Context, image, outDir string, env []string, workers int, timeout, testTimeout time.Duration,
