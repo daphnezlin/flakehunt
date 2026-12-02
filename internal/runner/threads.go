@@ -107,7 +107,8 @@ for loc in sys.argv[2:]:
         tree = ast.parse(open(path).read())
     except Exception:
         continue
-    module = os.path.relpath(path)[:-3].replace(os.sep, ".")
+    # realpath on both sides: on a mac /var is a link to /private/var
+    module = os.path.relpath(os.path.realpath(path), os.path.realpath(os.getcwd()))[:-3].replace(os.sep, ".")
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
             defs = [(node.name, n) for n in node.body]
