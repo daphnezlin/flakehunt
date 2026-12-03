@@ -35,3 +35,34 @@ jobs:
 
       - name: build
         run: go build -o flakehunt .
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: build
+        run: go build -o flakehunt .
+
+      - name: create cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: flakehunt
+
+      - name: load images
+        run: |
+          docker build -t flaky-zoo flaky-zoo
+          docker pull ghcr.io/shopify/toxiproxy:2.13.0
+          docker save --platform linux/amd64 flaky-zoo ghcr.io/shopify/toxiproxy:2.13.0 -o images.tar
+          kind load image-archive images.tar --name flakehunt
+
+      - name: run the zoo
+        run: ./flaky-zoo/run.sh --runner k8s --workers 3 --db ci.db
+
+      - name: score
+        run: ./flakehunt --db ci.db score 1 --min-found 5 --max-false-positives 0
