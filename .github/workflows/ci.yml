@@ -36,10 +36,6 @@ jobs:
       - name: build
         run: go build -o flakehunt .
 
-  # runs the flaky zoo on a kubernetes cluster (kind, inside the runner) with
-  # --runner k8s, and fails if it finds fewer than 5 of the 6 flaky tests or
-  # flags a stable one. One miss is allowed: the timestamp test is a hard case
-  # that a run can miss even on a fast machine
   kubernetes:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -62,9 +58,9 @@ jobs:
         run: |
           docker build -t flaky-zoo flaky-zoo
           docker pull ghcr.io/shopify/toxiproxy:2.13.0
-          kind load docker-image flaky-zoo ghcr.io/shopify/toxiproxy:2.13.0 --name flakehunt
+          docker save --platform linux/amd64 flaky-zoo ghcr.io/shopify/toxiproxy:2.13.0 -o images.tar
+          kind load image-archive images.tar --name flakehunt
 
-      # 3 workers: the runner has 4 cpus, and the cluster's own pods use some
       - name: run the zoo
         run: ./flaky-zoo/run.sh --runner k8s --workers 3 --db ci.db
 
