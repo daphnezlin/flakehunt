@@ -325,6 +325,7 @@ func reportCmd() *cobra.Command {
 
 func scoreCmd() *cobra.Command {
 	var expectedPath string
+	var minFound, maxFalse int
 	cmd := &cobra.Command{
 		Use:   "score <run-id>...",
 		Short: "Check saved runs against known causes, e.g. the flaky zoo",
@@ -403,10 +404,19 @@ func scoreCmd() *cobra.Command {
 			if total.Unexpected > 0 {
 				fmt.Printf("  unexpected flaky:    %d (flagged but not in the expected file)\n", total.Unexpected)
 			}
+			// for CI: fail when a run does worse than this
+			if minFound > 0 && total.FlakyFound < minFound {
+				return fmt.Errorf("found %d flaky tests, wanted at least %d", total.FlakyFound, minFound)
+			}
+			if maxFalse >= 0 && total.FalsePositives > maxFalse {
+				return fmt.Errorf("%d stable tests flagged, wanted at most %d", total.FalsePositives, maxFalse)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&expectedPath, "expected", "flaky-zoo/expected.json", "json file with each test's true cause")
+	cmd.Flags().IntVar(&minFound, "min-found", 0, "exit with an error if fewer flaky tests than this were found (0 = don't check)")
+	cmd.Flags().IntVar(&maxFalse, "max-false-positives", -1, "exit with an error if more stable tests than this were flagged (-1 = don't check)")
 	return cmd
 }
 

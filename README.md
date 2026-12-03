@@ -201,7 +201,8 @@ Either way it needs Docker running.
 | `run` | Runs the suite, analyzes it, saves the run and writes a markdown report |
 | `runs` | Lists saved runs |
 | `report <id>` | Shows a saved run again (`--markdown` to write the report file) |
-| `score <id>...` | Compares runs against known causes in a json file |
+| `score <id>...` | Compares runs against known causes in a json file (`--min-found` and `--max-false-positives` make it fail below a bar, for CI) |
+| `cleanup` | Deletes trial pods a killed run left on a Kubernetes cluster |
 
 Useful `run` flags:
 
@@ -236,6 +237,30 @@ latency in front of it:
 
 `{addr}` becomes the address the tests should connect to, and `{host}` and `{port}` its two
 parts, for tests that read them separately.
+
+### On Kubernetes
+
+`--runner k8s` runs each trial as a pod on a cluster instead of a container on your machine,
+so a run can use more machines than one. It picks the cluster the same way `kubectl` does
+(`--kubeconfig`, `--kube-context`, `--namespace` to change that). The image has to be somewhere
+the cluster can pull it from, or loaded into it. On a local [kind](https://kind.sigs.k8s.io)
+cluster:
+
+```
+kind create cluster --name flakehunt
+docker save --platform linux/arm64 flaky-zoo ghcr.io/shopify/toxiproxy:2.13.0 -o images.tar
+kind load image-archive images.tar --name flakehunt
+./flaky-zoo/run.sh --runner k8s --workers 5
+```
+
+(`docker save --platform` and `kind load image-archive` instead of `kind load docker-image`,
+which fails on Docker Desktop's newer image store. Use `linux/amd64` on an Intel machine.)
+
+Everything else works the same, the service and network latency included. The run's summary
+adds where an average trial's time went, e.g.
+`average trial: 4.8s total, 0s waiting for a node, 2.8s starting up, 1.2s running tests`.
+A pod costs a few seconds more than a container to start, so Kubernetes pays off for suites
+whose trials take a while, not for ones that finish in a second.
 
 ## How it works
 
@@ -280,6 +305,55 @@ parts, for tests that read them separately.
    their cause is clear, or after 2 batches if they show no sign of a CPU or network effect, or
    fail too rarely to ever show one in the batches left.
 5. **Store.** Every trial is saved to SQLite, so any run can be re-reported or scored later.
+
+## Kubernetes
+
+The cluster is only a pool of machines. Everything that decides what to run and what the results
+mean stays in flakehunt, which drives pods through the Kubernetes API the same way it drives
+Docker containers, behind the same `Runner` interface.
+
+- **One pod per trial.** The CPU limit becomes the pod's limit, with the request set to the same
+  amount, so the scheduler only places it where that CPU is free. Both are the same kind of
+  CFS quota Docker uses.
+- **The service and toxiproxy are sidecars in the trial's pod.** Kubernetes starts them first
+  and only starts the tests once their startup probes pass, and they share the pod's localhost,
+  so there's no network to set up. Toxiproxy gets configured from inside the pod right before
+  pytest, since flakehunt can't reach a pod's ports from outside.
+- **Results come back in the pod's logs.** The pod runs pytest, prints the junit file between two
+  marker lines, and exits 0 either way. So a failed pod always means the cluster's problem
+  (evicted, out of memory, an image that won't pull), never a failing test, and the two can't
+  get mixed up.
+- **Infrastructure failures get retried** with the same seed (`--retries`, default 2), except
+  ones a retry can't fix, like a missing image. A run whose first trials all fail to start stops
+  with the error, instead of finishing with "no flaky tests found".
+- **Waiting for a node isn't a timeout.** With more workers than the cluster has room for, pods
+  queue up. The trial timeout is the pod's `activeDeadlineSeconds`, which only counts once it
+  starts. A pod that hits it before its tests even started was stuck on its service, and is
+  reported as that, not as a hang.
+- **CPU levels are compared within each node.** Nodes can differ, and if the 0.5 CPU trials
+  happened to land on a slower one more often, a test that's slow there would look CPU
+  sensitive. Each trial saves its node, and the trend test only compares trials on the same one.
+
+### The 30 second pods
+
+The zoo on a local kind cluster first took 66 minutes, against 3 to 8 with Docker, with the same
+results. Splitting each trial's time showed where it went (10 trials each, same settings):
+
+| | Before | After |
+|---|---|---|
+| Average trial | 37.7s | 5.5s |
+| Waiting for a node | 0s | 0s |
+| Starting up | 2.5s | 3.8s |
+| Running tests | 1.9s | 0.7s |
+
+About 33 of the 37.7 seconds came after the tests were done. When the test container exits,
+Kubernetes stops the sidecars before the pod counts as finished, and `python -m http.server` (the
+zoo's service), running as the main process in its container, ignores SIGTERM. So every pod
+waited out the default 30 second grace period before the service was killed. Now a trial is
+done as soon as its test container exits 0, and pods get a 1 second grace period, since nothing
+in them needs a clean shutdown. A whole zoo run then took 3m21s, though part of that drop is luck:
+the slow run used all 10 focus batches and this one needed 2. Accuracy didn't change: both found
+6/6, flagged 0/5 stable tests and got 5/6 causes, the same as Docker.
 
 ## Layout
 
@@ -503,6 +577,8 @@ go test -race ./...
 
 CI runs gofmt, `go vet`, the tests with the race detector, and a build on every push to main
 and every pull request. The unit tests don't need Docker, so they run on a plain Linux runner.
+A second job starts a kind cluster on the runner, runs the zoo with `--runner k8s`, and fails if
+it finds fewer than 5 of the 6 flaky tests or flags a stable one.
 
 Pushing a version tag (like `v0.1.0`) runs the tests again and then
 [GoReleaser](https://goreleaser.com), which cross-compiles flakehunt for each OS and publishes the
@@ -516,8 +592,9 @@ sampling, error messages and tracebacks, finding which test started a leaked thr
 reports, scoring, CI, releases, webssh scored against IDoFT, and new flaky tests found and fixed in
 ipykernel.
 
-In progress: running trials as pods on a Kubernetes cluster (`--runner k8s`), so a run can use
-more machines than one. A service and toxiproxy run as sidecars in each trial's pod.
+Kubernetes: `--runner k8s` works and matches Docker's accuracy on the zoo, and CI runs the zoo on
+a kind cluster on every push. Next is a run on a real multi-node cluster, to measure the speedup
+on ipykernel.
 
 Upstream:
 - [huashengdun/webssh#423](https://github.com/huashengdun/webssh/pull/423) fixes the
