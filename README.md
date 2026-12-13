@@ -24,6 +24,8 @@ Supports pytest for now.
 - Faster on real suites: sharing work between tests cut webssh's test executions by 68%, shorter
   replays took an ipykernel run from 72 minutes to 42, and reading thread tracebacks cut polluter
   probes by a quarter
+- Runs on Kubernetes: on a 4 node cluster, 12 workers finished an ipykernel run in 22 minutes
+  against 36 with 5, with detection 2.2x faster
 
 ## Example
 
@@ -256,6 +258,13 @@ kind load image-archive images.tar --name flakehunt
 (`docker save --platform` and `kind load image-archive` instead of `kind load docker-image`,
 which fails on Docker Desktop's newer image store. Use `linux/amd64` on an Intel machine.)
 
+On a real cluster, push the image somewhere the nodes can pull it from, built for their CPU:
+
+```
+docker buildx build --platform linux/amd64 -t ghcr.io/<you>/flakehunt-ipykernel --push benchmarks/ipykernel
+IMAGE=ghcr.io/<you>/flakehunt-ipykernel ./benchmarks/ipykernel/run.sh --runner k8s --workers 12
+```
+
 Everything else works the same, the service and network latency included. The run's summary
 adds where an average trial's time went, e.g.
 `average trial: 4.8s total, 0s waiting for a node, 2.8s starting up, 1.2s running tests`.
@@ -354,6 +363,35 @@ done as soon as its test container exits 0, and pods get a 1 second grace period
 in them needs a clean shutdown. A whole zoo run then took 3m21s, though part of that drop is luck:
 the slow run used all 10 focus batches and this one needed 2. Accuracy didn't change: both found
 6/6, flagged 0/5 stable tests and got 5/6 causes, the same as Docker.
+
+### On a real cluster
+
+ipykernel on Oracle Cloud's managed Kubernetes (OKE): 4 nodes with 2 AMD cores (4 vCPUs) each,
+and 1 CPU per trial pod, so 12 trials fit at once. The image was pulled onto every node before
+either run, so neither paid for the download. Same cluster, 5 workers and then 12:
+
+| | 5 workers | 12 workers |
+|---|---|---|
+| Wall time | 36m0s | 22m16s |
+| Trials | 137 | 239 |
+| Detect (60 full suites) | 23m40s | 10m37s |
+| Replays | 8m28s (33) | 5m8s (44) |
+| Polluter search | 3m51s (44 probes) | 5m53s (63 probes) |
+| Focus | none needed | 38s (72 trials) |
+| Overhead per trial | 0.8s | 1s |
+
+Detection scales almost linearly, 2.2x faster with 2.4x the workers. It's 60 independent trials,
+and the only loss is the last round waiting on its slowest trial. The later stages can't scale
+like that, on purpose. Replays go in rounds, and each round decides whether another is needed. A
+polluter search is a chain of probes where each one depends on the last, so the longest chain sets
+the time no matter how many workers there are. In the 12 worker run that chain was 16 probes,
+against 10 in the 5 worker run, which is why the search got slower.
+
+The runs also didn't do the same amount of work. Each one uses its own seeds, and the 12 worker
+run happened to find more to check: 11 more replays, 19 more probes, and 72 focus trials the
+other didn't need. So it did 74% more trials in 38% less time, about 10.7 trials a minute against
+3.8. Nothing ever waited for a node, and the results matched Docker's: both traced almost every
+failure back to `test_embed_kernel_func` and named it as the source of the leaked thread.
 
 ## Layout
 
@@ -593,8 +631,8 @@ reports, scoring, CI, releases, webssh scored against IDoFT, and new flaky tests
 ipykernel.
 
 Kubernetes: `--runner k8s` works and matches Docker's accuracy on the zoo, and CI runs the zoo on
-a kind cluster on every push. Next is a run on a real multi-node cluster, to measure the speedup
-on ipykernel.
+a kind cluster on every push. On a 4 node cluster, 12 workers ran ipykernel 38% faster than 5,
+with detection 2.2x faster (see [On a real cluster](#on-a-real-cluster)).
 
 Upstream:
 - [huashengdun/webssh#423](https://github.com/huashengdun/webssh/pull/423) fixes the
